@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import logging
+import re
 from dataclasses import dataclass
 from typing import Protocol, runtime_checkable
 
@@ -19,6 +20,14 @@ logger = logging.getLogger(__name__)
 
 TERMINAL_STATES: frozenset[FSMState] = frozenset(
     {FSMState.CLOSING, FSMState.HUMAN_HANDOFF, FSMState.ERROR_FALLBACK}
+)
+
+_HUMAN_ESCALATION_RE = re.compile(
+    r"\b("
+    r"talk to a person|speak to a person|speak to someone|talk to someone|"
+    r"human|representative|agent|cancel"
+    r")\b",
+    re.IGNORECASE,
 )
 
 
@@ -121,7 +130,7 @@ class FSM:
         # RETRIEVE_OR_CREATE is fully deterministic — the LLM is unreliable here
         # because it cannot see identity slots and may ask unnecessary questions.
         if previous_state == FSMState.RETRIEVE_OR_CREATE:
-            return await self._handle_retrieve_or_create()
+            return await self._handle_retrieve_or_create(transcript)
 
         # 1. Call LLM within the current state's system prompt boundary.
         llm_turn = await self._llm.call(
@@ -245,12 +254,25 @@ class FSM:
                 return transition.target
         return self._session.current_state
 
-    async def _handle_retrieve_or_create(self) -> FSMResult:
+    async def _handle_retrieve_or_create(self, transcript: str) -> FSMResult:
         """Deterministic handler for RETRIEVE_OR_CREATE — no LLM involved.
 
         Existing patient: patient_id already set → go straight to VISIT_INTAKE.
         New patient: call create_patient with session slots → then go to VISIT_INTAKE.
         """
+        if self._session.human_requested or bool(_HUMAN_ESCALATION_RE.search(transcript)):
+            self._session.human_requested = True
+            next_state = FSMState.HUMAN_HANDOFF
+            self._session.current_state = next_state
+            self._session.turn_count += 1
+            return FSMResult(
+                response_text="Transferring you to a team member now.",
+                previous_state=FSMState.RETRIEVE_OR_CREATE,
+                current_state=next_state,
+                transitioned=True,
+                session_ended=True,
+            )
+
         slots = self._session.slots
 
         if slots.patient_id is not None:

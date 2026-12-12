@@ -105,11 +105,7 @@ def _build_llm_sequence(session_id: str) -> list[LLMTurn]:
                 phone="5550001001",
             ),
         ),
-        # Turn 4 — RETRIEVE_OR_CREATE → VISIT_INTAKE
-        _llm_turn(
-            "record_confirmed",
-            "I found your record, Sarah. What brings you in today and which location works best?",
-        ),
+        # Turn 4 — RETRIEVE_OR_CREATE → VISIT_INTAKE is deterministic (no LLM call)
         # Turn 5 — VISIT_INTAKE → SLOT_SEARCH
         _llm_turn(
             "visit_details_provided",
