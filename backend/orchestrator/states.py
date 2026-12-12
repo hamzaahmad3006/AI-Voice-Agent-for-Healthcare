@@ -293,12 +293,13 @@ Intents: "insurance_provided" | "insurance_incomplete" | "no_insurance" | "reque
 Slots to extract: insurer_name, member_id, group_number (optional)
 - Ask for insurer name and member ID. Ask only for missing slots.
 - Both set: call check_insurance: {"insurer_name","member_id","group_number","patient_id"}
-- No insurance: set insurer_name to "self_pay" and proceed.
+- No insurance: set intent to "no_insurance", insurer_name to "self_pay",
+  tool_call to null, and proceed.
 """,
         allowed_slots=["insurer_name", "member_id", "group_number"],
         permitted_tool_calls=[ToolCallType.CHECK_INSURANCE],
         intent_to_slots={
-            "no_insurance": {"insurer_name": "self_pay"},
+            "no_insurance": {"insurer_name": "self_pay", "coverage_checked": True},
         },
         transitions=[
             Transition(
@@ -307,9 +308,12 @@ Slots to extract: insurer_name, member_id, group_number (optional)
                 description="caller requested human",
             ),
             Transition(
-                guard=lambda s: s.slots.coverage_checked,
+                guard=lambda s: (
+                    s.slots.coverage_checked
+                    or s.slots.insurer_name == "self_pay"
+                ),
                 target=FSMState.CONFIRM,
-                description="insurance check complete",
+                description="insurance check complete or self-pay",
             ),
         ],
     ),

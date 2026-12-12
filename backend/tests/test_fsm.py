@@ -471,14 +471,31 @@ async def test_insurance_failure_is_non_blocking() -> None:
 
 
 @pytest.mark.asyncio
-async def test_no_insurance_intent_sets_self_pay() -> None:
+async def test_no_insurance_intent_sets_self_pay_and_transitions_to_confirm() -> None:
     session = make_session(FSMState.INSURANCE_CHECK)
-    # Tool not called because coverage_checked is still False after intent-to-slots
-    fsm, _, _ = make_fsm(session, make_llm_turn("no_insurance"))
+    fsm, _, tools = make_fsm(session, make_llm_turn("no_insurance"))
 
-    await fsm.process_turn("I don't have insurance")
+    result = await fsm.process_turn("I don't have insurance")
 
     assert session.slots.insurer_name == "self_pay"
+    assert session.slots.coverage_checked is True
+    assert tools.dispatch_count == 0
+    assert result.current_state == FSMState.CONFIRM
+
+
+@pytest.mark.asyncio
+async def test_self_pay_slot_without_no_insurance_intent_still_transitions_to_confirm() -> None:
+    session = make_session(FSMState.INSURANCE_CHECK)
+    fsm, _, tools = make_fsm(
+        session,
+        make_llm_turn("insurance_provided", slots={"insurer_name": "self_pay"}),
+    )
+
+    result = await fsm.process_turn("I am paying out of pocket")
+
+    assert session.slots.insurer_name == "self_pay"
+    assert tools.dispatch_count == 0
+    assert result.current_state == FSMState.CONFIRM
 
 
 # ---------------------------------------------------------------------------
