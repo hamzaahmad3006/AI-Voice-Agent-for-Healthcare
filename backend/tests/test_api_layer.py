@@ -14,9 +14,9 @@ import pytest
 from fastapi.testclient import TestClient
 
 from main import app
-from models.appointment import AppointmentStatus, AppointmentSummary
+from models.appointment import AppointmentStatus
 from models.fsm_state import ConversationSession, FSMState, SessionSlots
-from models.patient import PatientMatchStatus, PatientRecord
+from models.patient import PatientRecord
 from models.session_log import SessionListItem, SessionLog, SessionOutcome
 
 client = TestClient(app)
@@ -242,6 +242,44 @@ async def test_session_controller_get_detail_maps_session() -> None:
     assert result is not None
     assert result.session_id == session.session_id
     assert result.final_state == FSMState.IDENTIFY
+    assert result.outcome is None
+
+
+@pytest.mark.asyncio
+async def test_session_controller_derives_outcomes() -> None:
+    from controllers.session_controller import get_active_sessions, get_session_detail
+
+    active_session = _make_session(FSMState.SLOT_SEARCH)
+    booked_session = _make_session_with_booking()
+    unbooked_closed_session = _make_session(FSMState.CLOSING)
+    handoff_session = _make_session(FSMState.HUMAN_HANDOFF)
+    error_session = _make_session(FSMState.ERROR_FALLBACK)
+
+    mock_memory = MagicMock()
+    mock_memory.list_all = AsyncMock(
+        return_value=[
+            active_session,
+            booked_session,
+            unbooked_closed_session,
+            handoff_session,
+            error_session,
+        ]
+    )
+    mock_memory.load = AsyncMock(return_value=booked_session)
+
+    with patch("controllers.session_controller._memory", mock_memory):
+        items = await get_active_sessions()
+        detail = await get_session_detail(booked_session.session_id)
+
+    assert [item.outcome for item in items] == [
+        None,
+        SessionOutcome.BOOKED,
+        SessionOutcome.NO_BOOKING,
+        SessionOutcome.TRANSFERRED,
+        SessionOutcome.ERROR,
+    ]
+    assert detail is not None
+    assert detail.outcome == SessionOutcome.BOOKED
 
 
 # ---------------------------------------------------------------------------

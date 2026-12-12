@@ -19,6 +19,7 @@ export interface LiveCallState {
   activeCalls: SessionListItem[];
   totalToday: number;
   bookedToday: number;
+  handoffsToday: number;
   loading: boolean;
   error: string | null;
 }
@@ -32,10 +33,15 @@ export function useLiveCall(): LiveCallState {
 
   const bookedToday = sessions.filter((s) => s.outcome === 'booked').length;
 
+  const handoffsToday = sessions.filter(
+    (s) => s.finalState === 'HUMAN_HANDOFF' || s.outcome === 'transferred',
+  ).length;
+
   return {
     activeCalls,
     totalToday: sessions.length,
     bookedToday,
+    handoffsToday,
     loading,
     error,
   };

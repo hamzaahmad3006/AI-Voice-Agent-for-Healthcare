@@ -32,7 +32,7 @@ function MetricCard({
 }
 
 export default function DashboardPage(): JSX.Element {
-  const { activeCalls, totalToday, bookedToday, loading, error } = useLiveCall();
+  const { activeCalls, totalToday, bookedToday, handoffsToday, loading, error } = useLiveCall();
 
   return (
     <div>
@@ -49,7 +49,7 @@ export default function DashboardPage(): JSX.Element {
         <MetricCard icon="phone_in_talk"   label="ACTIVE CALLS"   value={loading ? '—' : activeCalls.length} accent />
         <MetricCard icon="list_alt"        label="TOTAL SESSIONS" value={loading ? '—' : totalToday} />
         <MetricCard icon="event_available" label="BOOKINGS"       value={loading ? '—' : bookedToday} />
-        <MetricCard icon="support_agent"   label="HANDOFFS"       value={loading ? '—' : activeCalls.filter((s) => s.finalState === 'HUMAN_HANDOFF').length} />
+        <MetricCard icon="support_agent"   label="HANDOFFS"       value={loading ? '—' : handoffsToday} />
       </div>
 
       {/* Active calls */}
