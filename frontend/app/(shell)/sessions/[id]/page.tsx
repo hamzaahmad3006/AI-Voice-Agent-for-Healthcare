@@ -1,6 +1,5 @@
 'use client';
 
-import { use } from 'react';
 import Link from 'next/link';
 
 import StateBadge from '@/components/StateBadge';
@@ -8,11 +7,11 @@ import TurnLog from '@/components/TurnLog';
 import { useSessionDetail } from '@/hooks/useSessionDetail';
 
 interface Props {
-  params: Promise<{ id: string }>;
+  params: { id: string };
 }
 
 export default function SessionDetailPage({ params }: Props): JSX.Element {
-  const { id } = use(params);
+  const { id } = params;
   const { session, loading, error } = useSessionDetail(id);
 
   if (loading) {
