@@ -16,7 +16,7 @@ from __future__ import annotations
 
 import uuid
 from datetime import date
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -31,7 +31,6 @@ from models.fsm_state import (
 )
 from orchestrator.fsm import FSM, TERMINAL_STATES
 from orchestrator.tool_dispatcher import DomainToolDispatcher
-
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -80,7 +79,8 @@ def _build_llm_sequence(session_id: str) -> list[LLMTurn]:
         # Turn 1 — GREETING → CONSENT_DATA
         _llm_turn(
             "greeting_acknowledged",
-            "Hello! I'm your automated scheduling assistant. Do you consent to collecting your information?",
+            "Hello! I'm your automated scheduling assistant. "
+            "Do you consent to collecting your information?",
         ),
         # Turn 2 — CONSENT_DATA → IDENTIFY
         _llm_turn(
@@ -385,8 +385,11 @@ async def test_booking_is_idempotent_on_same_session_id() -> None:
     result2 = await fsm.process_turn("book it again")
     appt_id_2 = session.slots.appointment_id
 
-    # Same idempotency key → same appointment ID
+    # Same idempotency key → same appointment ID and confirmation code
+    assert result1.session_ended is True
+    assert result2.session_ended is True
     assert appt_id_1 == appt_id_2
+    assert code_1 == session.slots.confirmation_code
 
 
 # ---------------------------------------------------------------------------

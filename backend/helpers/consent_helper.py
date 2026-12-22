@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import uuid
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 from models.session_log import ConsentEvent, ConsentType, ConsentValue
 
@@ -20,7 +20,7 @@ async def record_consent(
     event = ConsentEvent(
         type=consent_type,
         value=value,
-        at=datetime.now(timezone.utc).isoformat(),
+        at=datetime.now(UTC).isoformat(),
         transcript_snippet=transcript_snippet,
         session_id=session_id,
     )

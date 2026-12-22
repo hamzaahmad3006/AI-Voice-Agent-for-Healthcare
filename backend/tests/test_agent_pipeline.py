@@ -124,11 +124,10 @@ _make_livekit_stubs()
 _make_dep_stubs()
 
 # Now safe to import agent modules.
-from agent.barge_in import BargeInConfig, DEFAULT_BARGE_IN  # noqa: E402
+from agent.barge_in import DEFAULT_BARGE_IN, BargeInConfig  # noqa: E402
 from agent.pipeline import FsmAdapter, FsmStream, new_session  # noqa: E402
 from models.fsm_state import ConversationSession, FSMState, SessionSlots  # noqa: E402
 from orchestrator.fsm import FSMResult  # noqa: E402
-
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -254,7 +253,9 @@ async def test_fsm_stream_run_pushes_response_chunk() -> None:
     await stream._run()
 
     assert len(sent) == 1
-    assert sent[0].choices[0].delta.content == "Please say yes or no."
+    chunk = sent[0]
+    choices = getattr(chunk, "choices")
+    assert choices[0].delta.content == "Please say yes or no."
     assert not ended_event.is_set()
 
 

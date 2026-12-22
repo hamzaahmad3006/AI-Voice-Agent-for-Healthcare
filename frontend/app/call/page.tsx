@@ -1,9 +1,12 @@
 'use client';
 
 import Link from 'next/link';
-import { useEffect, useRef, useState } from 'react';
-import { sendTurn, startSession } from '@/services/conversationService';
+import { useRouter } from 'next/navigation';
+import { type FormEvent, useEffect, useRef, useState } from 'react';
+import StateBadge from '@/components/StateBadge';
+import { endSession, sendTurn, startSession } from '@/services/conversationService';
 import type { ChatMessage } from '@/types/conversation';
+import type { FSMState } from '@/types/session';
 
 const BAR_COUNT = 40;
 
@@ -37,6 +40,28 @@ interface SpeechRecognitionInstance {
 }
 type SpeechRecognitionCtor = new () => SpeechRecognitionInstance;
 
+const VALID_FSM_STATES: ReadonlySet<string> = new Set<FSMState>([
+  'GREETING',
+  'CONSENT_DATA',
+  'IDENTIFY',
+  'RETRIEVE_OR_CREATE',
+  'VISIT_INTAKE',
+  'SLOT_SEARCH',
+  'INSURANCE_CHECK',
+  'CONFIRM',
+  'BOOK',
+  'CLOSING',
+  'HUMAN_HANDOFF',
+  'ERROR_FALLBACK',
+]);
+
+function asFsmState(value: string | undefined): FSMState {
+  if (value && VALID_FSM_STATES.has(value)) {
+    return value as FSMState;
+  }
+  return 'CONSENT_DATA';
+}
+
 function getSpeechRecognitionCtor(): SpeechRecognitionCtor | undefined {
   if (typeof window === 'undefined') return undefined;
   const w = window as Window &
@@ -49,7 +74,7 @@ function getSpeechRecognitionCtor(): SpeechRecognitionCtor | undefined {
 
 const STATUS_LABEL: Record<CallStatus, string> = {
   connecting: 'Connecting...',
-  idle: 'Tap mic to speak',
+  idle: 'Tap mic or type below',
   listening: 'Listening...',
   processing: 'Processing...',
   speaking: 'AI Speaking...',
@@ -57,8 +82,13 @@ const STATUS_LABEL: Record<CallStatus, string> = {
 };
 
 export default function CallPage(): JSX.Element {
+  const router = useRouter();
   const [status, setStatus] = useState<CallStatus>('connecting');
+  const [fsmState, setFsmState] = useState<FSMState>('CONSENT_DATA');
+  const [sessionId, setSessionId] = useState<string | null>(null);
+  const [confirmationCode, setConfirmationCode] = useState<string | null>(null);
   const [messages, setMessages] = useState<ChatMessage[]>([]);
+  const [textInput, setTextInput] = useState('');
   const [seconds, setSeconds] = useState(0);
   const [speechSupported, setSpeechSupported] = useState(true);
 
@@ -77,8 +107,10 @@ export default function CallPage(): JSX.Element {
   // ── Timer ──────────────────────────────────────────────────────────────────
   useEffect(() => {
     const id = setInterval(() => {
-      secondsRef.current += 1;
-      setSeconds(secondsRef.current);
+      if (!sessionEndedRef.current) {
+        secondsRef.current += 1;
+        setSeconds(secondsRef.current);
+      }
     }, 1000);
     return (): void => clearInterval(id);
   }, []);
@@ -97,8 +129,10 @@ export default function CallPage(): JSX.Element {
       barsRef.current.push(bar);
     }
     function animate(): void {
+      const active =
+        statusRef.current === 'listening' || statusRef.current === 'speaking';
       barsRef.current.forEach((bar) => {
-        const h = Math.random() * 80 + 10;
+        const h = active ? Math.random() * 80 + 15 : Math.random() * 20 + 8;
         bar.style.height = `${h}%`;
         if (h > 60) bar.classList.replace('bg-primary', 'bg-secondary');
         else bar.classList.replace('bg-secondary', 'bg-primary');
@@ -119,11 +153,7 @@ export default function CallPage(): JSX.Element {
     if (chatRef.current) chatRef.current.scrollTop = chatRef.current.scrollHeight;
   }, [messages]);
 
-  // Keep statusRef in sync so async callbacks always see the latest status
   statusRef.current = status;
-
-  // ── Stable function refs (updated every render, called only in async callbacks)
-  // Allows mutual recursion between speak ↔ listen without circular useCallback deps.
 
   const addMessageRef = useRef<(role: 'ai' | 'user', text: string) => void>(() => {});
   addMessageRef.current = (role: 'ai' | 'user', text: string): void => {
@@ -133,9 +163,15 @@ export default function CallPage(): JSX.Element {
   };
 
   const listenRef = useRef<() => void>(() => {});
+  const submitTurnRef = useRef<(text: string) => void>(() => {});
 
   const speakRef = useRef<(text: string, autoListen?: boolean) => void>(() => {});
   speakRef.current = (text: string, autoListen = true): void => {
+    if (typeof window === 'undefined' || !('speechSynthesis' in window)) {
+      statusRef.current = sessionEndedRef.current ? 'ended' : 'idle';
+      setStatus(statusRef.current);
+      return;
+    }
     window.speechSynthesis.cancel();
     const utterance = new SpeechSynthesisUtterance(text);
     utterance.rate = 1.0;
@@ -147,30 +183,74 @@ export default function CallPage(): JSX.Element {
       if (fired) return;
       fired = true;
       clearTimeout(fallback);
-      window.speechSynthesis.cancel(); // stop TTS if fallback timer fired early
-      statusRef.current = 'idle';
-      setStatus('idle');
+      window.speechSynthesis.cancel();
+      const nextStatus: CallStatus = sessionEndedRef.current ? 'ended' : 'idle';
+      statusRef.current = nextStatus;
+      setStatus(nextStatus);
       if (autoListen && !sessionEndedRef.current) {
-        // Brief pause so the mic doesn't pick up the TTS echo
         setTimeout(() => listenRef.current(), 700);
       }
     };
 
-    // Cap at 30 s — long LLM responses can cause onend to never fire in Chrome
     const wordCount = text.trim().split(/\s+/).length;
     const estimatedMs = Math.min((wordCount / 150) * 60_000 + 3_000, 30_000);
     const fallback = setTimeout(onDone, estimatedMs);
     utterance.onend = onDone;
     utterance.onerror = (): void => {
-      if (!fired) { fired = true; clearTimeout(fallback); statusRef.current = 'idle'; setStatus('idle'); }
+      if (!fired) {
+        fired = true;
+        clearTimeout(fallback);
+        const nextStatus: CallStatus = sessionEndedRef.current ? 'ended' : 'idle';
+        statusRef.current = nextStatus;
+        setStatus(nextStatus);
+      }
     };
     window.speechSynthesis.speak(utterance);
+  };
+
+  submitTurnRef.current = (rawText: string): void => {
+    const text = rawText.trim();
+    const sid = sessionIdRef.current;
+    if (!text || !sid || sessionEndedRef.current || turnInProgressRef.current) return;
+
+    turnInProgressRef.current = true;
+    recognitionRef.current?.abort();
+    if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+      window.speechSynthesis.cancel();
+    }
+
+    addMessageRef.current('user', text);
+    statusRef.current = 'processing';
+    setStatus('processing');
+
+    sendTurn(sid, text)
+      .then((res) => {
+        setFsmState(asFsmState(res.state));
+        if (res.confirmation_code) {
+          setConfirmationCode(res.confirmation_code);
+        }
+        addMessageRef.current('ai', res.response_text);
+        if (res.session_ended) {
+          sessionEndedRef.current = true;
+          turnInProgressRef.current = false;
+          setStatus('ended');
+          speakRef.current(res.response_text, false);
+        } else {
+          turnInProgressRef.current = false;
+          speakRef.current(res.response_text);
+        }
+      })
+      .catch(() => {
+        turnInProgressRef.current = false;
+        addMessageRef.current('ai', 'Connection error. Please try speaking or typing again.');
+        statusRef.current = 'idle';
+        setStatus('idle');
+      });
   };
 
   listenRef.current = (): void => {
     const sid = sessionIdRef.current;
     if (!sid || sessionEndedRef.current) return;
-    // Only start listening when fully idle — prevents concurrent turns
     if (statusRef.current !== 'idle') return;
 
     const SpeechRec = getSpeechRecognitionCtor();
@@ -188,12 +268,9 @@ export default function CallPage(): JSX.Element {
       setStatus('listening');
     };
     recognition.onend = (): void => {
-      // onend fires after every recognition session — whether speech was captured or not.
       if (statusRef.current === 'listening') {
         statusRef.current = 'idle';
         setStatus('idle');
-        // No result was captured (no-speech timeout). Restart automatically so the
-        // caller never has to touch the mic button — just like a real phone call.
         if (!turnInProgressRef.current && !sessionEndedRef.current) {
           setTimeout(() => listenRef.current(), 300);
         }
@@ -203,34 +280,7 @@ export default function CallPage(): JSX.Element {
     recognition.onresult = (event: SpeechRecognitionEvent): void => {
       const alt = event.results[0]?.[0];
       if (!alt) return;
-      // Drop result if a turn is already being processed (debounce concurrent "yes yes yes")
-      if (turnInProgressRef.current) return;
-      turnInProgressRef.current = true;
-
-      const text = alt.transcript;
-      addMessageRef.current('user', text);
-      statusRef.current = 'processing';
-      setStatus('processing');
-
-      sendTurn(sid, text)
-        .then(({ response_text, session_ended }) => {
-          addMessageRef.current('ai', response_text);
-          if (session_ended) {
-            sessionEndedRef.current = true;
-            turnInProgressRef.current = false;
-            setStatus('ended');
-            speakRef.current(response_text, false); // speak closing, don't auto-listen
-          } else {
-            turnInProgressRef.current = false;
-            speakRef.current(response_text); // speak then auto-listen
-          }
-        })
-        .catch(() => {
-          turnInProgressRef.current = false;
-          addMessageRef.current('ai', 'Connection error. Please tap the mic and try again.');
-          statusRef.current = 'idle';
-          setStatus('idle');
-        });
+      submitTurnRef.current(alt.transcript);
     };
 
     recognition.onerror = (event: SpeechRecognitionErrorEvent): void => {
@@ -247,25 +297,30 @@ export default function CallPage(): JSX.Element {
   const initializedRef = useRef(false);
 
   useEffect(() => {
-    // Guard against React StrictMode double-invoke in development
     if (initializedRef.current) return;
     initializedRef.current = true;
 
     if (!getSpeechRecognitionCtor()) setSpeechSupported(false);
 
     startSession()
-      .then(({ session_id, greeting }) => {
+      .then(({ session_id, greeting, state }) => {
         sessionIdRef.current = session_id;
+        setSessionId(session_id);
+        setFsmState(asFsmState(state));
         addMessageRef.current('ai', greeting);
         speakRef.current(greeting);
       })
       .catch(() => {
-        addMessageRef.current('ai', 'Unable to connect to VocalHealth AI. Please check the backend is running.');
+        addMessageRef.current(
+          'ai',
+          'Unable to connect to VocalHealth AI. Please check the backend is running.',
+        );
+        sessionEndedRef.current = true;
         setStatus('ended');
       });
-  }, []); // refs are stable — no deps needed
+  }, []);
 
-  // ── Manual mic button ──────────────────────────────────────────────────────
+  // ── Controls ───────────────────────────────────────────────────────────────
   const handleMicClick = (): void => {
     if (sessionEndedRef.current || status === 'processing') return;
     if (status === 'listening') {
@@ -275,62 +330,117 @@ export default function CallPage(): JSX.Element {
       return;
     }
     window.speechSynthesis.cancel();
-    turnInProgressRef.current = false; // manual start always resets the lock
+    turnInProgressRef.current = false;
     statusRef.current = 'idle';
     listenRef.current();
+  };
+
+  const handleTextSubmit = (event: FormEvent<HTMLFormElement>): void => {
+    event.preventDefault();
+    if (!textInput.trim() || status === 'processing' || sessionEndedRef.current) return;
+    const value = textInput;
+    setTextInput('');
+    submitTurnRef.current(value);
+  };
+
+  const handleEndCall = async (): Promise<void> => {
+    window.speechSynthesis.cancel();
+    recognitionRef.current?.abort();
+    sessionEndedRef.current = true;
+    setStatus('ended');
+    const sid = sessionIdRef.current;
+    if (sid) {
+      try {
+        await endSession(sid);
+      } catch {
+        // Navigate regardless if backend is unreachable
+      }
+      router.push(`/confirmation?session_id=${encodeURIComponent(sid)}`);
+      return;
+    }
+    router.push('/confirmation');
   };
 
   const mins = Math.floor(seconds / 60).toString().padStart(2, '0');
   const secs = (seconds % 60).toString().padStart(2, '0');
   const micActive = status === 'listening';
   const micDisabled = !speechSupported || status === 'ended' || status === 'processing';
+  const confirmationHref = sessionId
+    ? `/confirmation?session_id=${encodeURIComponent(sessionId)}`
+    : '/confirmation';
 
   return (
     <>
       {/* Top Nav */}
       <header className="fixed top-0 left-0 w-full z-50 flex justify-between items-center px-margin-mobile md:px-margin-desktop h-16 bg-surface/70 backdrop-blur-xl shadow-sm">
-        <div className="flex items-center gap-base">
-          <span className="material-symbols-outlined text-primary text-headline-md fill-icon">health_and_safety</span>
-          <span className="font-headline-md text-headline-md font-bold text-primary">VocalHealth AI</span>
-        </div>
+        <Link href="/" className="flex items-center gap-base">
+          <span className="material-symbols-outlined text-primary text-headline-md fill-icon">
+            health_and_safety
+          </span>
+          <span className="font-headline-md text-headline-md font-bold text-primary">
+            VocalHealth AI
+          </span>
+        </Link>
         <div className="flex items-center gap-md">
-          <button className="material-symbols-outlined text-on-surface-variant hover:text-primary transition-colors duration-300 ease-out active:scale-95">
-            account_circle
-          </button>
-          <button className="material-symbols-outlined text-on-surface-variant hover:text-primary transition-colors duration-300 ease-out active:scale-95">
-            settings
-          </button>
+          <StateBadge state={fsmState} />
+          <Link
+            href="/dashboard"
+            aria-label="Dashboard"
+            className="material-symbols-outlined text-on-surface-variant hover:text-primary transition-colors duration-300 ease-out active:scale-95"
+          >
+            dashboard
+          </Link>
+          <Link
+            href="/health"
+            aria-label="Service health"
+            className="material-symbols-outlined text-on-surface-variant hover:text-primary transition-colors duration-300 ease-out active:scale-95"
+          >
+            monitor_heart
+          </Link>
         </div>
       </header>
 
       {/* Main */}
       <main className="flex-grow pt-24 pb-12 px-margin-mobile md:px-margin-desktop flex flex-col md:flex-row gap-lg">
-
         {/* ── Voice Interface ─────────────────────────────────────────────── */}
         <section className="flex-grow flex flex-col items-center justify-center relative bg-surface-container-lowest rounded-xl shadow-sm border border-outline-variant p-lg overflow-hidden">
-
           <div className="absolute inset-0 pointer-events-none opacity-20 overflow-hidden">
             <div className="absolute -top-1/4 -left-1/4 w-1/2 h-1/2 bg-primary rounded-full blur-[120px] animate-pulse-glow" />
-            <div className="absolute -bottom-1/4 -right-1/4 w-1/2 h-1/2 bg-secondary rounded-full blur-[120px] animate-pulse-glow" style={{ animationDelay: '1s' }} />
+            <div
+              className="absolute -bottom-1/4 -right-1/4 w-1/2 h-1/2 bg-secondary rounded-full blur-[120px] animate-pulse-glow"
+              style={{ animationDelay: '1s' }}
+            />
           </div>
 
           {/* AI Avatar */}
-          <div className="flex flex-col items-center gap-sm mb-xl z-10">
-            <div className={`w-24 h-24 rounded-full bg-primary-fixed-dim flex items-center justify-center shadow-lg border-4 transition-all duration-300 ${
-              micActive ? 'border-secondary animate-pulse' :
-              status === 'speaking' ? 'border-primary animate-pulse' :
-              'border-surface-container-highest'
-            }`}>
-              <span className="material-symbols-outlined text-primary text-[48px] fill-icon">neurology</span>
+          <div className="flex flex-col items-center gap-sm mb-lg z-10">
+            <div
+              className={`w-24 h-24 rounded-full bg-primary-fixed-dim flex items-center justify-center shadow-lg border-4 transition-all duration-300 ${
+                micActive
+                  ? 'border-secondary animate-pulse'
+                  : status === 'speaking'
+                  ? 'border-primary animate-pulse'
+                  : 'border-surface-container-highest'
+              }`}
+            >
+              <span className="material-symbols-outlined text-primary text-[48px] fill-icon">
+                neurology
+              </span>
             </div>
             <h1 className="font-headline-md text-headline-md text-primary">Aura AI</h1>
-            <p className={`font-label-caps text-label-caps tracking-widest uppercase transition-colors ${
-              micActive ? 'text-secondary' :
-              status === 'processing' ? 'text-tertiary' :
-              status === 'speaking' ? 'text-primary' :
-              status === 'ended' ? 'text-error' :
-              'text-on-surface-variant'
-            }`}>
+            <p
+              className={`font-label-caps text-label-caps tracking-widest uppercase transition-colors ${
+                micActive
+                  ? 'text-secondary'
+                  : status === 'processing'
+                  ? 'text-tertiary'
+                  : status === 'speaking'
+                  ? 'text-primary'
+                  : status === 'ended'
+                  ? 'text-error'
+                  : 'text-on-surface-variant'
+              }`}
+            >
               {STATUS_LABEL[status]}
             </p>
           </div>
@@ -338,12 +448,27 @@ export default function CallPage(): JSX.Element {
           {/* Waveform */}
           <div
             ref={waveformRef}
-            className="flex items-center justify-center gap-1 h-32 mb-xl z-10 w-full max-w-lg"
+            className="flex items-center justify-center gap-1 h-28 mb-lg z-10 w-full max-w-lg"
           />
 
+          {confirmationCode !== null && (
+            <div className="mb-lg z-10 flex flex-col items-center gap-sm rounded-xl border border-secondary bg-secondary-container/40 px-md py-sm text-center">
+              <p className="font-label-caps text-label-caps text-secondary">
+                APPOINTMENT CONFIRMED · {confirmationCode}
+              </p>
+              <Link
+                href={confirmationHref}
+                className="inline-flex items-center gap-xs rounded-full bg-secondary px-md py-xs font-label-caps text-label-caps text-on-secondary hover:opacity-90 transition-opacity"
+              >
+                <span className="material-symbols-outlined text-[18px]">check_circle</span>
+                View Confirmation &amp; Receipt
+              </Link>
+            </div>
+          )}
+
           {!speechSupported && (
-            <div className="mb-lg z-10 px-md py-sm bg-error-container text-on-error-container rounded-lg font-body-md text-center max-w-sm">
-              Speech recognition is not available. Please use Chrome or Edge.
+            <div className="mb-lg z-10 px-md py-sm bg-surface-container-high text-on-surface-variant rounded-lg font-body-md text-center max-w-sm border border-outline-variant">
+              Browser voice input is unavailable here — use the text input in the transcription panel to converse with Aura AI.
             </div>
           )}
 
@@ -355,39 +480,45 @@ export default function CallPage(): JSX.Element {
             <div className="flex items-center gap-lg">
               {/* Mic */}
               <button
+                type="button"
                 onClick={handleMicClick}
                 disabled={micDisabled}
+                aria-label={micActive ? 'Stop listening' : 'Start listening'}
                 className={`w-16 h-16 rounded-full flex items-center justify-center border transition-all duration-300 group ${
                   micActive
                     ? 'bg-secondary border-secondary'
                     : 'border-outline-variant hover:bg-surface-container-high'
                 } disabled:opacity-40 disabled:cursor-not-allowed`}
               >
-                <span className={`material-symbols-outlined group-active:scale-90 transition-colors ${
-                  micActive ? 'text-on-secondary' : 'text-on-surface-variant'
-                }`}>
+                <span
+                  className={`material-symbols-outlined group-active:scale-90 transition-colors ${
+                    micActive ? 'text-on-secondary' : 'text-on-surface-variant'
+                  }`}
+                >
                   {micActive ? 'mic' : 'mic_none'}
                 </span>
               </button>
 
               {/* End call */}
-              <Link
-                href="/confirmation"
+              <button
+                type="button"
                 onClick={() => {
-                  window.speechSynthesis.cancel();
-                  recognitionRef.current?.abort();
+                  void handleEndCall();
                 }}
+                aria-label="End call"
                 className="w-20 h-20 rounded-full bg-error text-on-error flex items-center justify-center shadow-lg shadow-error/20 hover:scale-105 active:scale-95 transition-all duration-300"
               >
                 <span className="material-symbols-outlined text-[32px] fill-icon">call_end</span>
-              </Link>
+              </button>
 
               {/* Volume / stop AI speech */}
               <button
+                type="button"
                 onClick={() => {
                   window.speechSynthesis.cancel();
-                  setStatus('idle');
+                  if (!sessionEndedRef.current) setStatus('idle');
                 }}
+                aria-label="Mute AI speech"
                 className="w-16 h-16 rounded-full flex items-center justify-center border border-outline-variant hover:bg-surface-container-high transition-all duration-300 group"
               >
                 <span className="material-symbols-outlined text-on-surface-variant group-active:scale-90">
@@ -400,10 +531,15 @@ export default function CallPage(): JSX.Element {
 
         {/* ── Live Transcription Panel ─────────────────────────────────────── */}
         <aside className="w-full md:w-[400px] flex flex-col bg-surface-container-low rounded-xl border border-outline-variant h-[calc(100vh-200px)] sticky top-24">
-
-          <div className="p-md border-b border-outline-variant flex justify-between items-center bg-surface-container">
-            <h2 className="font-label-caps text-label-caps text-primary uppercase">Live Transcription</h2>
-            <span className={`w-2 h-2 rounded-full ${status === 'ended' ? 'bg-error' : 'bg-secondary animate-pulse'}`} />
+          <div className="p-md border-b border-outline-variant flex justify-between items-center bg-surface-container rounded-t-xl">
+            <h2 className="font-label-caps text-label-caps text-primary uppercase">
+              Live Transcription
+            </h2>
+            <span
+              className={`w-2 h-2 rounded-full ${
+                status === 'ended' ? 'bg-error' : 'bg-secondary animate-pulse'
+              }`}
+            />
           </div>
 
           <div ref={chatRef} className="flex-grow overflow-y-auto p-md space-y-md scroll-smooth">
@@ -431,7 +567,7 @@ export default function CallPage(): JSX.Element {
                     You • {msg.time}
                   </span>
                 </div>
-              )
+              ),
             )}
 
             {status === 'processing' && (
@@ -443,10 +579,38 @@ export default function CallPage(): JSX.Element {
             )}
           </div>
 
-          <div className="p-md bg-surface-container-high border-t border-outline-variant">
+          {/* Text fallback input + HIPAA notice */}
+          <div className="p-md bg-surface-container-high border-t border-outline-variant rounded-b-xl space-y-sm">
+            <form onSubmit={handleTextSubmit} className="flex items-center gap-xs">
+              <input
+                type="text"
+                value={textInput}
+                onChange={(e) => setTextInput(e.target.value)}
+                disabled={status === 'ended' || status === 'connecting' || status === 'processing'}
+                placeholder={
+                  status === 'ended' ? 'Call has ended' : 'Type a response (optional)...'
+                }
+                className="flex-1 rounded-full border border-outline-variant bg-surface-container-lowest px-md py-xs font-body-md text-on-surface placeholder:text-outline focus:border-primary focus:outline-none disabled:opacity-50"
+              />
+              <button
+                type="submit"
+                disabled={
+                  !textInput.trim() ||
+                  status === 'ended' ||
+                  status === 'connecting' ||
+                  status === 'processing'
+                }
+                aria-label="Send message"
+                className="h-9 w-9 rounded-full bg-primary text-on-primary flex items-center justify-center hover:opacity-90 disabled:opacity-40 transition-opacity"
+              >
+                <span className="material-symbols-outlined text-[18px]">send</span>
+              </button>
+            </form>
             <div className="flex items-center gap-sm px-sm py-xs bg-surface-container-lowest rounded-full border border-outline-variant">
               <span className="material-symbols-outlined text-outline text-sm">info</span>
-              <p className="font-caption text-caption text-on-surface-variant">Secure HIPAA-compliant session</p>
+              <p className="font-caption text-caption text-on-surface-variant">
+                Secure HIPAA-aligned audited session
+              </p>
             </div>
           </div>
         </aside>
@@ -454,11 +618,25 @@ export default function CallPage(): JSX.Element {
 
       {/* Footer */}
       <footer className="w-full py-md px-margin-mobile md:px-margin-desktop flex flex-col md:flex-row justify-between items-center gap-sm bg-surface-container border-t border-outline-variant">
-        <div className="font-label-caps text-label-caps text-on-surface-variant">VocalHealth AI</div>
-        <p className="font-caption text-caption text-secondary">© 2024 VocalHealth AI. HIPAA Compliant &amp; Secure.</p>
+        <div className="font-label-caps text-label-caps text-on-surface-variant">
+          VocalHealth AI
+        </div>
+        <p className="font-caption text-caption text-secondary">
+          © 2026 VocalHealth AI. HIPAA Aligned &amp; Audited.
+        </p>
         <div className="flex gap-md">
-          <a className="font-caption text-caption text-on-surface-variant hover:text-primary underline transition-all duration-300" href="#">Privacy Policy</a>
-          <a className="font-caption text-caption text-on-surface-variant hover:text-primary underline transition-all duration-300" href="#">Support</a>
+          <Link
+            className="font-caption text-caption text-on-surface-variant hover:text-primary underline transition-all duration-300"
+            href="/dashboard"
+          >
+            Dashboard
+          </Link>
+          <Link
+            className="font-caption text-caption text-on-surface-variant hover:text-primary underline transition-all duration-300"
+            href="/health"
+          >
+            System Health
+          </Link>
         </div>
       </footer>
     </>

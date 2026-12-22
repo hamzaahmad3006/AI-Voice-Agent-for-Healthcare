@@ -169,6 +169,10 @@ class DomainToolDispatcher:
                 "appointment_id": response.appointment_id,
                 "confirmation_code": response.confirmation_code,
                 "booking_consent_ref": consent_ref,
+                "selected_slot_start": response.start,
+                "selected_slot_end": response.end,
+                "selected_provider_id": response.provider_id,
+                "location_id": response.location_id,
             },
         )
 
@@ -183,12 +187,15 @@ class DomainToolDispatcher:
             patient_dob=slots.date_of_birth or "",
             provider_id=slots.provider_id or "prov-001",
         )
-        await insurance_helper.check_insurance(request)
+        response = await insurance_helper.check_insurance(request)
 
         # Insurance check result does not block booking — always advance.
         return ToolResult(
             success=True,
-            slots_to_update={"coverage_checked": True},
+            slots_to_update={
+                "coverage_checked": True,
+                "insurance_status": str(response.eligibility),
+            },
         )
 
     async def _record_consent(
@@ -210,7 +217,7 @@ class DomainToolDispatcher:
             consent_value = ConsentValue.YES if slots.booking_consent_given else ConsentValue.NO
 
         snippet = str(tool_call.arguments.get("transcript_snippet", ""))
-        event = await consent_helper.record_consent(
+        await consent_helper.record_consent(
             session_id=session.session_id,
             consent_type=consent_type,
             value=consent_value,

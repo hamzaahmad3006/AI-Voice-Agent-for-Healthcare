@@ -24,7 +24,7 @@ class SessionMemory:
     """
 
     def __init__(self) -> None:
-        self._redis: aioredis.Redis = aioredis.from_url(  # type: ignore[type-arg]
+        self._redis: aioredis.Redis = aioredis.from_url(
             settings.redis_url,
             encoding="utf-8",
             decode_responses=True,

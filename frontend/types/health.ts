@@ -1,11 +1,12 @@
 // Health and observability types for the Health page
 
-export type ServiceStatus = 'ok' | 'degraded' | 'error';
+export type ServiceStatus = 'ok' | 'degraded' | 'unreachable' | 'error';
 
 export interface HealthStatus {
   status: ServiceStatus;
   environment: string;
   redis: ServiceStatus;
+  database: ServiceStatus;
 }
 
 export interface ServiceHealth {

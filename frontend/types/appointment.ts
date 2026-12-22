@@ -35,3 +35,23 @@ export interface AppointmentResponse {
   consentRef: string;
   createdAt: string; // ISO 8601
 }
+
+export interface BookingConfirmation {
+  sessionId: string;
+  appointmentId: string;
+  confirmationCode: string | null;
+  slotId: string | null;
+  status: AppointmentStatus;
+  providerId: string | null;
+  providerName: string | null;
+  providerSpecialty: string | null;
+  locationId: string | null;
+  locationName: string | null;
+  locationAddress: string | null;
+  start: string | null;
+  end: string | null;
+  visitType: string | null;
+  reason: string | null;
+  insurerName: string | null;
+  insuranceStatus: string | null;
+}

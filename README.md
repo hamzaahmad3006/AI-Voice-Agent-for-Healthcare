@@ -368,17 +368,33 @@ git push -u origin feat/my-feature
 
 ---
 
+## 🔌 API Endpoints
+
+| Method | Path | Description |
+|---|---|---|
+| `GET` | `/health` | Deep health check (Backend API, Redis, and Audit Database) |
+| `POST` | `/sessions` | Start a new browser voice/chat scheduling session |
+| `GET` | `/sessions` | List live Redis sessions merged with persisted audit history |
+| `GET` | `/sessions/{id}` | Full session audit log (turns, tool calls, consent events) |
+| `POST` | `/sessions/{id}/turn` | Process one caller utterance through the deterministic FSM |
+| `POST` | `/sessions/{id}/end` | Gracefully end a session and finalize its audit record |
+| `GET` | `/sessions/{id}/booking` | Rich booking confirmation details (provider, clinic, slot, insurance) |
+| `GET` | `/sessions/{id}/patient` | Resolved patient record for the session |
+| `POST` | `/webhooks/livekit` | LiveKit room lifecycle webhook (HS256 JWT + SHA-256 body verification) |
+
+---
+
 ## 🗺️ Build Roadmap
 
 | Phase | What Gets Built | Status |
 |---|---|---|
 | **Phase 1** | Repo scaffold · Pydantic models · FastAPI skeleton · Next.js types | ✅ **Done** |
-| **Phase 2** | FSM + Orchestrator — all 12 states, transitions, guards, unit tests | 🔜 **Next** |
-| **Phase 3** | Groq/LLaMA integration — structured JSON output, per-state prompts | ⏳ Planned |
-| **Phase 4** | LiveKit Agent Worker — VAD/STT/TTS pipeline, barge-in | ⏳ Planned |
-| **Phase 5** | Domain Services + Mock implementations — FHIR, Talkehr, Insurance | ⏳ Planned |
-| **Phase 6** | Frontend Dashboard — real-time call monitor, session logs | ⏳ Planned |
-| **Phase 7** | Integration hardening — E2E tests, latency profiling, PHI audit | ⏳ Planned |
+| **Phase 2** | FSM + Orchestrator — all 12 states, transitions, guards, unit tests | ✅ **Done** |
+| **Phase 3** | Groq/LLaMA integration — structured JSON output, per-state prompts | ✅ **Done** |
+| **Phase 4** | LiveKit Agent Worker — VAD/STT/TTS pipeline, barge-in | ✅ **Done** |
+| **Phase 5** | Domain Services + Mocks & Real HTTP Clients — FHIR, Talkehr, Insurance | ✅ **Done** |
+| **Phase 6** | Frontend UI — Browser Voice + Text Call, Live Confirmation & Receipt/.ics, Dashboard, Audit Logs | ✅ **Done** |
+| **Phase 7** | Integration hardening — Async SQLAlchemy audit store, JWT webhook auth, E2E tests, Docker Compose, CI | ✅ **Done** |
 
 ---
 
