@@ -10,5 +10,6 @@ export async function fetchHealth(): Promise<HealthStatus> {
     status: raw['status'] as HealthStatus['status'],
     environment: raw['environment'] as string,
     redis: (raw['redis'] as HealthStatus['redis']) ?? 'ok',
+    database: (raw['database'] as HealthStatus['database']) ?? 'ok',
   };
 }

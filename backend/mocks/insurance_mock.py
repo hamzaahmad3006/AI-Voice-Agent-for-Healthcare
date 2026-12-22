@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 from models.insurance import (
     EligibilityStatus,
@@ -32,7 +32,7 @@ _UNKNOWN_MEMBER_PREFIXES: tuple[str, ...] = ("UNK-", "BAD-", "ERR-")
 
 async def check(request: InsuranceCheckRequest) -> InsuranceCheckResponse:
     """Evaluate eligibility using simple deterministic rules."""
-    now = datetime.now(timezone.utc).isoformat()
+    now = datetime.now(UTC).isoformat()
     payer_key = request.payer_name.lower().strip()
 
     if payer_key == _SELF_PAY_KEY:

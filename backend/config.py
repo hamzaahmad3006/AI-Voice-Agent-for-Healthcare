@@ -51,9 +51,15 @@ class Settings(BaseSettings):
     # Application
     environment: str = "development"
     log_level: str = "INFO"
+    cors_origins: str = "http://localhost:3000"
 
     # Human fallback
     human_fallback_number: str = ""
+
+    @property
+    def cors_origin_list(self) -> list[str]:
+        origins = [o.strip() for o in self.cors_origins.split(",") if o.strip()]
+        return origins or ["http://localhost:3000"]
 
 
 settings = Settings()

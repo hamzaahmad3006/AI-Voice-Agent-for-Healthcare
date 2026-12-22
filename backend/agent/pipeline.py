@@ -12,19 +12,23 @@ from __future__ import annotations
 import asyncio
 import logging
 import uuid
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
-from livekit.agents import JobContext, llm as agents_llm
+from livekit.agents import JobContext
+from livekit.agents import llm as agents_llm
 from livekit.agents.voice_assistant import VoiceAssistant
 from livekit.plugins import deepgram, silero
 
 from agent.barge_in import DEFAULT_BARGE_IN
 from config import settings
+from db.audit_store import AuditStore, audit_store
 from models.fsm_state import ConversationSession, FSMState, SessionSlots
-from orchestrator.fsm import FSM, TERMINAL_STATES
+from models.session_log import TurnLog
+from orchestrator.fsm import FSM
 from orchestrator.llm_client import GroqLLMClient
 from orchestrator.session_memory import SessionMemory
 from orchestrator.tool_dispatcher import DomainToolDispatcher
+from utils.time import utc_now_iso
 
 logger = logging.getLogger(__name__)
 
@@ -42,7 +46,7 @@ _GREETING_TEXT = (
 # ---------------------------------------------------------------------------
 
 
-class FsmStream(agents_llm.LLMStream):
+class FsmStream(agents_llm.LLMStream):  # type: ignore[misc]
     """Single-response stream — runs one FSM turn and emits the response text."""
 
     def __init__(
@@ -52,14 +56,43 @@ class FsmStream(agents_llm.LLMStream):
         transcript: str,
         chat_ctx: agents_llm.ChatContext,
         session_ended_event: asyncio.Event,
+        audit: AuditStore | None = None,
     ) -> None:
         super().__init__(chat_ctx=chat_ctx, fnc_ctx=None)
         self._fsm = fsm
         self._transcript = transcript
         self._session_ended_event = session_ended_event
+        self._audit = audit
 
     async def _run(self) -> None:
         result = await self._fsm.process_turn(self._transcript)
+
+        audit = getattr(self, "_audit", None)
+        if audit is not None:
+            try:
+                session = self._fsm.session
+                await audit.upsert_session(
+                    session,
+                    ended_at=utc_now_iso() if result.session_ended else None,
+                )
+                await audit.append_turn(
+                    session.session_id,
+                    TurnLog(
+                        n=session.turn_count,
+                        state=result.current_state,
+                        agent_text=result.response_text,
+                        caller_text=self._transcript,
+                        latency_ms=result.latency_ms,
+                    ),
+                )
+                if result.tool_call_log is not None:
+                    await audit.append_tool_call(
+                        session.session_id, result.tool_call_log
+                    )
+                if result.consent_event is not None:
+                    await audit.append_consent_event(result.consent_event)
+            except Exception as exc:
+                logger.warning("Audit persistence failed during voice turn: %s", exc)
 
         # Emit the response as a single chunk (TTS streams it word-by-word).
         self._event_ch.send_nowait(
@@ -86,7 +119,7 @@ class FsmStream(agents_llm.LLMStream):
             )
 
 
-class FsmAdapter(agents_llm.LLM):
+class FsmAdapter(agents_llm.LLM):  # type: ignore[misc]
     """livekit-agents LLM plugin backed by the deterministic FSM.
 
     One adapter instance per call — owns its own FSM, LLM client, and
@@ -94,7 +127,11 @@ class FsmAdapter(agents_llm.LLM):
     reaches a terminal state; the worker awaits it to close the room.
     """
 
-    def __init__(self, session: ConversationSession) -> None:
+    def __init__(
+        self,
+        session: ConversationSession,
+        audit: AuditStore | None = audit_store,
+    ) -> None:
         super().__init__()
         self._fsm = FSM(
             session=session,
@@ -102,6 +139,7 @@ class FsmAdapter(agents_llm.LLM):
             tools=DomainToolDispatcher(),
         )
         self._memory = SessionMemory()
+        self._audit = audit
         self.session_ended: asyncio.Event = asyncio.Event()
 
     @property
@@ -129,15 +167,26 @@ class FsmAdapter(agents_llm.LLM):
             transcript=transcript,
             chat_ctx=chat_ctx,
             session_ended_event=self.session_ended,
+            audit=getattr(self, "_audit", None),
         )
 
     async def persist(self) -> None:
-        """Snapshot the current session state to Redis."""
+        """Snapshot the current session state to Redis and AuditStore."""
         await self._memory.save(self._fsm.session)
+        audit = getattr(self, "_audit", None)
+        if audit is not None:
+            await audit.upsert_session(self._fsm.session)
 
     async def cleanup(self) -> None:
-        """Remove session from Redis on call end (TTL would do it too,
-        but explicit delete keeps the store clean)."""
+        """Remove session from Redis on call end while retaining durable audit trail."""
+        audit = getattr(self, "_audit", None)
+        if audit is not None:
+            try:
+                await audit.upsert_session(
+                    self._fsm.session, ended_at=utc_now_iso()
+                )
+            except Exception as exc:
+                logger.warning("Failed to finalize audit record on cleanup: %s", exc)
         await self._memory.delete(self._fsm.session.session_id)
 
 
@@ -158,7 +207,7 @@ def new_session(ctx: JobContext) -> ConversationSession:
         caller_number=caller_number,
         current_state=FSMState.GREETING,
         slots=SessionSlots(),
-        started_at=datetime.now(timezone.utc).isoformat(),
+        started_at=datetime.now(UTC).isoformat(),
     )
 
 
@@ -188,11 +237,11 @@ def build_voice_assistant(adapter: FsmAdapter) -> VoiceAssistant:
 def _build_tts() -> object:
     """Return the configured TTS plugin (ElevenLabs or Cartesia)."""
     if settings.tts_provider.lower() == "cartesia":
-        from livekit.plugins import cartesia  # type: ignore[import]
+        from livekit.plugins import cartesia
         return cartesia.TTS(api_key=settings.cartesia_api_key)
 
     # Default: ElevenLabs
-    from livekit.plugins import elevenlabs  # type: ignore[import]
+    from livekit.plugins import elevenlabs
     return elevenlabs.TTS(api_key=settings.elevenlabs_api_key)
 
 

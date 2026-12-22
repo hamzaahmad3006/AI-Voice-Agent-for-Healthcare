@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import uuid
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from difflib import SequenceMatcher
 
 from models.patient import (
@@ -119,7 +119,7 @@ async def create(request: PatientCreateRequest) -> PatientCreateResponse:
     """Create a new patient record and persist to in-memory store."""
     patient_id = f"pat-{uuid.uuid4().hex[:8]}"
     fhir_id = f"fhir-{uuid.uuid4().hex[:8]}"
-    now = datetime.now(timezone.utc).isoformat()
+    now = datetime.now(UTC).isoformat()
 
     record = PatientRecord(
         patient_id=patient_id,

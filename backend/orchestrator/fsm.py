@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import logging
 import re
 from dataclasses import dataclass
@@ -14,7 +15,14 @@ from models.fsm_state import (
     LLMTurn,
     ToolCallType,
 )
+from models.session_log import (
+    ConsentEvent,
+    ConsentType,
+    ConsentValue,
+    ToolCallLog,
+)
 from orchestrator.states import STATE_HANDLERS, StateHandler, Transition
+from utils.time import elapsed_ms, monotonic_ms, utc_now_iso
 
 logger = logging.getLogger(__name__)
 
@@ -56,6 +64,9 @@ class FSMResult:
     transitioned: bool
     tool_executed: ToolCallType | None = None
     session_ended: bool = False
+    latency_ms: int = 0
+    tool_call_log: ToolCallLog | None = None
+    consent_event: ConsentEvent | None = None
 
 
 # ---------------------------------------------------------------------------
@@ -115,6 +126,7 @@ class FSM:
 
     async def process_turn(self, transcript: str) -> FSMResult:
         """Process one caller utterance and return the agent's response + new state."""
+        turn_started = monotonic_ms()
         previous_state = self._session.current_state
         handler = STATE_HANDLERS[previous_state]
 
@@ -125,12 +137,13 @@ class FSM:
                 current_state=previous_state,
                 transitioned=False,
                 session_ended=True,
+                latency_ms=elapsed_ms(turn_started),
             )
 
         # RETRIEVE_OR_CREATE is fully deterministic — the LLM is unreliable here
         # because it cannot see identity slots and may ask unnecessary questions.
         if previous_state == FSMState.RETRIEVE_OR_CREATE:
-            return await self._handle_retrieve_or_create(transcript)
+            return await self._handle_retrieve_or_create(transcript, turn_started)
 
         # 1. Call LLM within the current state's system prompt boundary.
         llm_turn = await self._llm.call(
@@ -151,11 +164,19 @@ class FSM:
 
         # 5. Execute tool call if present and permitted by this state.
         tool_executed: ToolCallType | None = None
+        tool_call_log: ToolCallLog | None = None
         if llm_turn.tool_call is not None:
             if llm_turn.tool_call.name in handler.permitted_tool_calls:
                 tool_executed = llm_turn.tool_call.name
+                tool_started = monotonic_ms()
                 tool_result = await self._tools.dispatch(
                     llm_turn.tool_call, self._session
+                )
+                tool_call_log = ToolCallLog(
+                    tool=str(llm_turn.tool_call.name),
+                    status="ok" if tool_result.success else "error",
+                    latency_ms=elapsed_ms(tool_started),
+                    error_message=tool_result.error_message,
                 )
                 self._apply_tool_result(llm_turn.tool_call.name, tool_result)
             else:
@@ -165,12 +186,31 @@ class FSM:
                     previous_state,
                 )
 
+        # 5b. Build immutable consent event whenever a consent gate was answered.
+        consent_event = self._build_consent_event(previous_state, llm_turn.intent, transcript)
+
         # 6. Global override: human-escalation wins over every state-specific transition.
         if self._session.human_requested:
             next_state = FSMState.HUMAN_HANDOFF
         else:
             next_state = self._evaluate_transitions(handler.transitions)
         transitioned = next_state != previous_state
+
+        # Clear previously selected slot when leaving CONFIRM back to SLOT_SEARCH.
+        # change_requested stays True until a new selected_slot_id is chosen.
+        if (
+            previous_state == FSMState.CONFIRM
+            and next_state == FSMState.SLOT_SEARCH
+            and self._session.slots.change_requested
+        ):
+            self._session.slots = self._session.slots.model_copy(
+                update={
+                    "selected_slot_id": None,
+                    "selected_slot_start": None,
+                    "selected_slot_end": None,
+                    "selected_provider_id": None,
+                }
+            )
 
         self._session.current_state = next_state
         self._session.turn_count += 1
@@ -182,11 +222,38 @@ class FSM:
             transitioned=transitioned,
             tool_executed=tool_executed,
             session_ended=next_state in TERMINAL_STATES,
+            latency_ms=elapsed_ms(turn_started),
+            tool_call_log=tool_call_log,
+            consent_event=consent_event,
         )
 
     # ------------------------------------------------------------------
     # Private helpers
     # ------------------------------------------------------------------
+
+    def _build_consent_event(
+        self, state: FSMState, intent: str, transcript: str
+    ) -> ConsentEvent | None:
+        if state == FSMState.CONSENT_DATA and intent in {"consent_given", "consent_refused"}:
+            return ConsentEvent(
+                type=ConsentType.DATA_PROCESSING,
+                value=ConsentValue.YES if intent == "consent_given" else ConsentValue.NO,
+                at=utc_now_iso(),
+                transcript_snippet=transcript,
+                session_id=self._session.session_id,
+            )
+        if state == FSMState.CONFIRM and intent in {
+            "booking_consent_given",
+            "booking_consent_refused",
+        }:
+            return ConsentEvent(
+                type=ConsentType.BOOKING,
+                value=ConsentValue.YES if intent == "booking_consent_given" else ConsentValue.NO,
+                at=utc_now_iso(),
+                transcript_snippet=transcript,
+                session_id=self._session.session_id,
+            )
+        return None
 
     def _apply_intent_slots(
         self, intent: str, handler: StateHandler
@@ -203,7 +270,7 @@ class FSM:
         handler: StateHandler,
     ) -> None:
         """Apply string slots returned by the LLM — only allowed slots, non-null."""
-        updates: dict[str, str] = {}
+        updates: dict[str, str | bool | None] = {}
         for key, value in extracted.items():
             if (
                 value is not None
@@ -212,7 +279,40 @@ class FSM:
             ):
                 updates[key] = value
         if updates:
+            # Hydrate slot timing & provider metadata when a slot is selected.
+            selected_slot = updates.get("selected_slot_id")
+            if isinstance(selected_slot, str) and selected_slot:
+                updates["slot_taken"] = False
+                updates["change_requested"] = False
+                self._hydrate_selected_slot_metadata(selected_slot, updates)
             self._session.slots = self._session.slots.model_copy(update=updates)
+
+    def _hydrate_selected_slot_metadata(
+        self,
+        slot_id: str,
+        updates: dict[str, str | bool | None],
+    ) -> None:
+        raw = self._session.slots.available_slots_json
+        if not raw:
+            return
+        try:
+            items = json.loads(raw)
+        except json.JSONDecodeError:
+            return
+        if not isinstance(items, list):
+            return
+        for item in items:
+            if isinstance(item, dict) and item.get("slot_id") == slot_id:
+                start = item.get("start")
+                end = item.get("end")
+                provider_id = item.get("provider_id")
+                if isinstance(start, str):
+                    updates["selected_slot_start"] = start
+                if isinstance(end, str):
+                    updates["selected_slot_end"] = end
+                if isinstance(provider_id, str):
+                    updates["selected_provider_id"] = provider_id
+                break
 
     def _apply_tool_result(
         self, tool_name: ToolCallType, result: ToolResult
@@ -230,7 +330,12 @@ class FSM:
             if tool_name == ToolCallType.BOOK_APPOINTMENT:
                 if result.error_message == "slot_taken":
                     self._session.slots = self._session.slots.model_copy(
-                        update={"slot_taken": True, "selected_slot_id": None}
+                        update={
+                            "slot_taken": True,
+                            "selected_slot_id": None,
+                            "selected_slot_start": None,
+                            "selected_slot_end": None,
+                        }
                     )
             elif tool_name == ToolCallType.LOOKUP_PATIENT:
                 if result.error_message == "ambiguous_patient":
@@ -239,7 +344,7 @@ class FSM:
             elif tool_name == ToolCallType.CHECK_INSURANCE:
                 # Insurance failure is non-blocking; mark as checked so FSM advances.
                 self._session.slots = self._session.slots.model_copy(
-                    update={"coverage_checked": True}
+                    update={"coverage_checked": True, "insurance_status": "unknown"}
                 )
 
     def _evaluate_transitions(self, transitions: list[Transition]) -> FSMState:
@@ -254,7 +359,9 @@ class FSM:
                 return transition.target
         return self._session.current_state
 
-    async def _handle_retrieve_or_create(self, transcript: str) -> FSMResult:
+    async def _handle_retrieve_or_create(
+        self, transcript: str, turn_started: float
+    ) -> FSMResult:
         """Deterministic handler for RETRIEVE_OR_CREATE — no LLM involved.
 
         Existing patient: patient_id already set → go straight to VISIT_INTAKE.
@@ -271,6 +378,7 @@ class FSM:
                 current_state=next_state,
                 transitioned=True,
                 session_ended=True,
+                latency_ms=elapsed_ms(turn_started),
             )
 
         slots = self._session.slots
@@ -286,6 +394,7 @@ class FSM:
                 current_state=next_state,
                 transitioned=True,
                 session_ended=False,
+                latency_ms=elapsed_ms(turn_started),
             )
 
         if slots.is_new_patient is True:
@@ -298,7 +407,14 @@ class FSM:
                     "phone": slots.phone or "",
                 },
             )
+            tool_started = monotonic_ms()
             result = await self._tools.dispatch(tool_call, self._session)
+            tool_call_log = ToolCallLog(
+                tool=str(ToolCallType.CREATE_PATIENT),
+                status="ok" if result.success else "error",
+                latency_ms=elapsed_ms(tool_started),
+                error_message=result.error_message,
+            )
             self._apply_tool_result(ToolCallType.CREATE_PATIENT, result)
 
             if self._session.slots.patient_id is not None:
@@ -317,6 +433,8 @@ class FSM:
                 transitioned=True,
                 tool_executed=ToolCallType.CREATE_PATIENT,
                 session_ended=next_state in TERMINAL_STATES,
+                latency_ms=elapsed_ms(turn_started),
+                tool_call_log=tool_call_log,
             )
 
         # Unexpected state — should never happen if IDENTIFY ran correctly.
@@ -332,4 +450,5 @@ class FSM:
             current_state=next_state,
             transitioned=True,
             session_ended=True,
+            latency_ms=elapsed_ms(turn_started),
         )

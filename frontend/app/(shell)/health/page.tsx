@@ -78,8 +78,9 @@ export default function HealthPage(): JSX.Element {
 
           {/* Service list */}
           <div className="flex flex-col gap-md">
-            <ServiceCard label="Backend API"          icon="cloud"          status={health.status} />
-            <ServiceCard label="Redis (session store)" icon="storage"        status={health.redis} />
+            <ServiceCard label="Backend API"           icon="cloud"    status={health.status} />
+            <ServiceCard label="Redis (session store)" icon="storage"  status={health.redis} />
+            <ServiceCard label="Audit Database"        icon="database" status={health.database} />
           </div>
         </>
       )}

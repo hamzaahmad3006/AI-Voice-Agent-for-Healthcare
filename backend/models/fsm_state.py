@@ -88,11 +88,15 @@ class SessionSlots(BaseModel):
 
     # Scheduling
     selected_slot_id: str | None = None
+    selected_slot_start: str | None = None
+    selected_slot_end: str | None = None
+    selected_provider_id: str | None = None
 
     # Insurance
     insurer_name: str | None = None
     member_id: str | None = None
     group_number: str | None = None
+    insurance_status: str | None = None
 
     # Booking outcome
     appointment_id: str | None = None

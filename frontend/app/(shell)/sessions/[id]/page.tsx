@@ -55,6 +55,15 @@ export default function SessionDetailPage({ params }: Props): JSX.Element {
             {session.outcome.toUpperCase()}
           </span>
         )}
+        {session.outcome === 'booked' && (
+          <Link
+            href={`/confirmation?session_id=${encodeURIComponent(session.sessionId)}`}
+            className="ml-auto inline-flex items-center gap-xs rounded-lg bg-primary px-sm py-xs font-label-caps text-label-caps text-on-primary hover:opacity-90 transition-opacity"
+          >
+            <span className="material-symbols-outlined text-[16px]">verified</span>
+            VIEW CONFIRMATION
+          </Link>
+        )}
       </div>
 
       {/* Meta cards */}
@@ -74,6 +83,48 @@ export default function SessionDetailPage({ params }: Props): JSX.Element {
           </div>
         ))}
       </div>
+
+      {/* Consent events */}
+      {session.consentEvents.length > 0 && (
+        <div className="mb-md rounded-xl border border-outline-variant bg-surface-container-lowest shadow-sm overflow-hidden">
+          <div className="border-b border-outline-variant px-md py-sm flex items-center justify-between">
+            <span className="font-label-caps text-label-caps text-on-surface-variant">CONSENT AUDIT TRAIL</span>
+            <span className="font-label-caps text-label-caps text-secondary">
+              {session.consentEvents.length} RECORDED
+            </span>
+          </div>
+          <div className="divide-y divide-outline-variant">
+            {session.consentEvents.map((evt, i) => (
+              <div key={i} className="px-md py-sm flex flex-wrap items-center justify-between gap-sm">
+                <div>
+                  <p className="font-label-caps text-label-caps text-on-surface">
+                    {evt.type.replace('_', ' ').toUpperCase()}
+                  </p>
+                  {evt.transcriptSnippet && (
+                    <p className="font-caption text-caption text-on-surface-variant">
+                      &ldquo;{evt.transcriptSnippet}&rdquo;
+                    </p>
+                  )}
+                </div>
+                <div className="flex items-center gap-sm">
+                  <span
+                    className={`rounded-full px-sm py-xs font-label-caps text-label-caps ${
+                      evt.value === 'yes'
+                        ? 'bg-secondary-container text-on-secondary-container'
+                        : 'bg-error-container text-on-error-container'
+                    }`}
+                  >
+                    {evt.value.toUpperCase()}
+                  </span>
+                  <span className="font-caption text-caption text-outline">
+                    {new Date(evt.at).toLocaleTimeString()}
+                  </span>
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
 
       {/* Tool calls */}
       {session.toolCalls.length > 0 && (

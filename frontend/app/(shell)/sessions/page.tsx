@@ -21,7 +21,7 @@ export default function SessionsPage(): JSX.Element {
         <div>
           <h2 className="font-headline-md text-headline-md text-on-surface">Sessions</h2>
           <p className="font-body-md text-body-md text-on-surface-variant mt-xs">
-            All sessions currently live in Redis.
+            Live Redis sessions and persisted audit history.
           </p>
         </div>
         <button
@@ -48,7 +48,7 @@ export default function SessionsPage(): JSX.Element {
       {!loading && sessions.length === 0 && error === null && (
         <div className="flex flex-col items-center justify-center rounded-xl border border-dashed border-outline-variant bg-surface-container-lowest py-xl text-center">
           <span className="material-symbols-outlined text-[48px] text-outline mb-sm">inbox</span>
-          <p className="font-body-md text-body-md text-on-surface-variant">No sessions in Redis</p>
+          <p className="font-body-md text-body-md text-on-surface-variant">No sessions recorded yet</p>
         </div>
       )}
 

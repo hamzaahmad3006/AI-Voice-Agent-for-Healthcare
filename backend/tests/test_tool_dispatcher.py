@@ -17,7 +17,6 @@ from models.fsm_state import (
 )
 from orchestrator.tool_dispatcher import DomainToolDispatcher
 
-
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
@@ -123,8 +122,10 @@ async def test_dispatch_create_patient_returns_new_patient_id() -> None:
     )
 
     assert result.success is True
-    assert result.slots_to_update["patient_id"].startswith("pat-")
-    assert result.slots_to_update["fhir_id"].startswith("fhir-")
+    patient_id = result.slots_to_update["patient_id"]
+    fhir_id = result.slots_to_update["fhir_id"]
+    assert isinstance(patient_id, str) and patient_id.startswith("pat-")
+    assert isinstance(fhir_id, str) and fhir_id.startswith("fhir-")
     assert result.slots_to_update["is_new_patient"] is True
 
 
@@ -192,8 +193,10 @@ async def test_dispatch_book_appointment_returns_confirmation() -> None:
     )
 
     assert result.success is True
-    assert result.slots_to_update["appointment_id"].startswith("appt-")
-    assert result.slots_to_update["confirmation_code"].startswith("CONF-")
+    appt_id = result.slots_to_update["appointment_id"]
+    conf_code = result.slots_to_update["confirmation_code"]
+    assert isinstance(appt_id, str) and appt_id.startswith("appt-")
+    assert isinstance(conf_code, str) and conf_code.startswith("CONF-")
 
 
 @pytest.mark.asyncio
@@ -333,7 +336,7 @@ async def test_dispatch_unknown_tool_returns_failure() -> None:
     session = make_session()
     tc = LLMToolCall(name=ToolCallType.LOOKUP_PATIENT, arguments={})
     # Monkey-patch name to simulate unknown
-    object.__setattr__(tc, "name", "totally_unknown_tool")  # type: ignore[arg-type]
+    object.__setattr__(tc, "name", "totally_unknown_tool")
 
     result = await dispatcher.dispatch(tc, session)
 

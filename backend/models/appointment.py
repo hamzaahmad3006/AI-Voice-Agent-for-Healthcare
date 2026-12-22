@@ -97,3 +97,28 @@ class AppointmentResponse(BaseModel):
     confirmation_code: str
     consent_ref: str
     created_at: str         # ISO 8601
+
+
+class BookingConfirmation(BaseModel):
+    """Rich appointment confirmation payload returned to the confirmation page."""
+
+    model_config = ConfigDict(strict=True)
+
+    session_id: str
+    appointment_id: str
+    confirmation_code: str | None = None
+    slot_id: str | None = None
+    status: AppointmentStatus = AppointmentStatus.BOOKED
+    provider_id: str | None = None
+    provider_name: str | None = None
+    provider_specialty: str | None = None
+    location_id: str | None = None
+    location_name: str | None = None
+    location_address: str | None = None
+    start: str | None = None
+    end: str | None = None
+    visit_type: str | None = None
+    reason: str | None = None
+    insurer_name: str | None = None
+    insurance_status: str | None = None
+

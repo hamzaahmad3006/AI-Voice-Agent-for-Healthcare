@@ -3,8 +3,7 @@ from __future__ import annotations
 import json
 import logging
 
-from groq import AsyncGroq
-from groq import APIError, APITimeoutError
+from groq import APIError, APITimeoutError, AsyncGroq
 
 from config import settings
 from models.fsm_state import ConversationSession, LLMTurn
@@ -91,6 +90,8 @@ class GroqLLMClient:
         self, handler: StateHandler, session: ConversationSession
     ) -> str:
         """Inject minimal, per-state session context below the state prompt."""
+        from models.fsm_state import FSMState
+
         ctx_lines: list[str] = [
             f"Current state: {session.current_state}",
             f"Turn number: {session.turn_count + 1}",
@@ -104,11 +105,46 @@ class GroqLLMClient:
             val = getattr(slots, name, None)
             if val is not None:
                 known[name] = val
+
+        # State-specific minimum-necessary read-only context.
+        extra_context_fields: dict[FSMState, tuple[str, ...]] = {
+            FSMState.SLOT_SEARCH: ("location_id", "visit_type", "urgency", "provider_id"),
+            FSMState.INSURANCE_CHECK: ("patient_id",),
+            FSMState.CONFIRM: (
+                "selected_slot_id",
+                "selected_slot_start",
+                "location_id",
+                "reason_for_visit",
+                "insurer_name",
+                "insurance_status",
+            ),
+            FSMState.BOOK: (
+                "patient_id",
+                "selected_slot_id",
+                "visit_type",
+                "reason_for_visit",
+                "booking_consent_ref",
+            ),
+            FSMState.CLOSING: (
+                "appointment_id",
+                "confirmation_code",
+                "selected_slot_start",
+                "location_id",
+            ),
+        }
+        for name in extra_context_fields.get(handler.state, ()):
+            val = getattr(slots, name, None)
+            if val is not None:
+                known[name] = val
+
+        if handler.state == FSMState.BOOK:
+            known["idempotency_key"] = session.session_id
+
         if known:
             ctx_lines.append(f"Known slots: {json.dumps(known)}")
 
         # Inject available slots for SLOT_SEARCH so LLM can present options.
-        if slots.available_slots_json:
+        if handler.state == FSMState.SLOT_SEARCH and slots.available_slots_json:
             ctx_lines.append(f"Available slots (JSON): {slots.available_slots_json}")
 
         ctx_block = "\n".join(ctx_lines)

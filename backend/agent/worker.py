@@ -38,7 +38,7 @@ import logging
 
 from livekit.agents import AutoSubscribe, JobContext, WorkerOptions, cli
 
-from agent.pipeline import FsmAdapter, GREETING_TEXT, build_voice_assistant, new_session
+from agent.pipeline import GREETING_TEXT, FsmAdapter, build_voice_assistant, new_session
 from config import settings
 
 logging.basicConfig(level=settings.log_level)

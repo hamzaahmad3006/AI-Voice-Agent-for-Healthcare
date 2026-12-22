@@ -3,6 +3,7 @@
 Every test uses synchronous session construction + mock LLM/tool dependencies.
 All async tests run under pytest-asyncio.
 """
+
 from __future__ import annotations
 
 import pytest
@@ -15,9 +16,8 @@ from models.fsm_state import (
     SessionSlots,
     ToolCallType,
 )
-from orchestrator.fsm import FSM, FSMResult, ToolResult
+from orchestrator.fsm import FSM, ToolResult
 from orchestrator.states import STATE_HANDLERS, StateHandler
-
 
 # ---------------------------------------------------------------------------
 # Test doubles
@@ -68,7 +68,7 @@ def make_session(
     state: FSMState = FSMState.GREETING,
     **slot_overrides: str | bool | None,
 ) -> ConversationSession:
-    slots = SessionSlots(**slot_overrides)
+    slots = SessionSlots.model_validate(slot_overrides)
     return ConversationSession(
         session_id="test-session-001",
         room_name="test-room-001",
@@ -99,9 +99,7 @@ def make_fsm(
     tool_result: ToolResult | None = None,
 ) -> tuple[FSM, MockLLMClient, MockToolDispatcher]:
     llm = MockLLMClient(llm_turn)
-    tools = MockToolDispatcher(
-        tool_result or ToolResult(success=True, slots_to_update={})
-    )
+    tools = MockToolDispatcher(tool_result or ToolResult(success=True, slots_to_update={}))
     fsm = FSM(session=session, llm=llm, tools=tools)
     return fsm, llm, tools
 
@@ -226,10 +224,20 @@ async def test_identify_transitions_on_existing_patient_found() -> None:
     )
     llm_turn = make_llm_turn(
         "providing_identity",
-        slots={"first_name": "Jane", "last_name": "Doe", "date_of_birth": "1985-04-12", "phone": "5550001234"},
+        slots={
+            "first_name": "Jane",
+            "last_name": "Doe",
+            "date_of_birth": "1985-04-12",
+            "phone": "5550001234",
+        },
         tool_call=LLMToolCall(
             name=ToolCallType.LOOKUP_PATIENT,
-            arguments={"first_name": "Jane", "last_name": "Doe", "date_of_birth": "1985-04-12", "phone": "5550001234"},
+            arguments={
+                "first_name": "Jane",
+                "last_name": "Doe",
+                "date_of_birth": "1985-04-12",
+                "phone": "5550001234",
+            },
         ),
     )
     fsm, _, tools = make_fsm(session, llm_turn, tool_result)
@@ -251,10 +259,20 @@ async def test_identify_transitions_on_new_patient() -> None:
     )
     llm_turn = make_llm_turn(
         "providing_identity",
-        slots={"first_name": "New", "last_name": "Patient", "date_of_birth": "2000-01-01", "phone": "5559999999"},
+        slots={
+            "first_name": "New",
+            "last_name": "Patient",
+            "date_of_birth": "2000-01-01",
+            "phone": "5559999999",
+        },
         tool_call=LLMToolCall(
             name=ToolCallType.LOOKUP_PATIENT,
-            arguments={"first_name": "New", "last_name": "Patient", "date_of_birth": "2000-01-01", "phone": "5559999999"},
+            arguments={
+                "first_name": "New",
+                "last_name": "Patient",
+                "date_of_birth": "2000-01-01",
+                "phone": "5559999999",
+            },
         ),
     )
     fsm, _, _ = make_fsm(session, llm_turn, tool_result)
@@ -318,7 +336,12 @@ async def test_retrieve_or_create_creates_new_patient() -> None:
         "creating_new",
         tool_call=LLMToolCall(
             name=ToolCallType.CREATE_PATIENT,
-            arguments={"first_name": "New", "last_name": "Patient", "date_of_birth": "2000-01-01", "phone": "5559999999"},
+            arguments={
+                "first_name": "New",
+                "last_name": "Patient",
+                "date_of_birth": "2000-01-01",
+                "phone": "5559999999",
+            },
         ),
     )
     fsm, _, tools = make_fsm(session, llm_turn, tool_result)
@@ -430,7 +453,11 @@ async def test_insurance_check_transitions_after_tool_runs() -> None:
         "insurance_provided",
         tool_call=LLMToolCall(
             name=ToolCallType.CHECK_INSURANCE,
-            arguments={"insurer_name": "BlueCross", "member_id": "MBR12345", "patient_id": "pat-001"},
+            arguments={
+                "insurer_name": "BlueCross",
+                "member_id": "MBR12345",
+                "patient_id": "pat-001",
+            },
         ),
     )
     fsm, _, tools = make_fsm(session, llm_turn, tool_result)
@@ -458,7 +485,11 @@ async def test_insurance_failure_is_non_blocking() -> None:
         "insurance_provided",
         tool_call=LLMToolCall(
             name=ToolCallType.CHECK_INSURANCE,
-            arguments={"insurer_name": "UnknownPlan", "member_id": "BAD-ID", "patient_id": "pat-001"},
+            arguments={
+                "insurer_name": "UnknownPlan",
+                "member_id": "BAD-ID",
+                "patient_id": "pat-001",
+            },
         ),
     )
     fsm, _, _ = make_fsm(session, llm_turn, tool_result)
@@ -755,7 +786,12 @@ async def test_fsm_result_contains_correct_tool_executed() -> None:
     )
     llm_turn = make_llm_turn(
         "providing_identity",
-        slots={"first_name": "A", "last_name": "B", "date_of_birth": "1990-01-01", "phone": "5550000001"},
+        slots={
+            "first_name": "A",
+            "last_name": "B",
+            "date_of_birth": "1990-01-01",
+            "phone": "5550000001",
+        },
         tool_call=LLMToolCall(
             name=ToolCallType.LOOKUP_PATIENT,
             arguments={"first_name": "A"},

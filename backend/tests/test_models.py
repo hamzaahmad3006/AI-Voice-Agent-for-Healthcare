@@ -33,7 +33,6 @@ from models.session_log import (
     ConsentType,
     ConsentValue,
     SessionLog,
-    SessionOutcome,
     TurnLog,
 )
 
@@ -76,14 +75,16 @@ class TestFSMStateModel:
         assert turn.slots["first_name"] == "Jane"
 
     def test_llm_turn_with_tool_call(self) -> None:
+        from models.fsm_state import LLMToolCall
+
         turn = LLMTurn(
             intent="confirm_identity",
             slots={"first_name": "Jane", "last_name": "Doe", "date_of_birth": "1985-04-12"},
             response_text="Let me look you up.",
-            tool_call={
-                "name": ToolCallType.LOOKUP_PATIENT,
-                "arguments": {"first_name": "Jane", "last_name": "Doe", "dob": "1985-04-12"},
-            },
+            tool_call=LLMToolCall(
+                name=ToolCallType.LOOKUP_PATIENT,
+                arguments={"first_name": "Jane", "last_name": "Doe", "dob": "1985-04-12"},
+            ),
         )
         assert turn.tool_call is not None
         assert turn.tool_call.name == ToolCallType.LOOKUP_PATIENT
@@ -204,9 +205,9 @@ class TestAppointmentModels:
         assert req.idempotency_key == "idem-uuid-xyz"
 
     def test_appointment_status_values(self) -> None:
-        assert AppointmentStatus.BOOKED == "booked"
-        assert AppointmentStatus.CANCELLED == "cancelled"
-        assert AppointmentStatus.PENDING == "pending"
+        assert AppointmentStatus.BOOKED.value == "booked"
+        assert AppointmentStatus.CANCELLED.value == "cancelled"
+        assert AppointmentStatus.PENDING.value == "pending"
 
 
 class TestInsuranceModels:
