@@ -3,7 +3,7 @@
 import Link from 'next/link';
 import { useSearchParams } from 'next/navigation';
 import { Suspense, useEffect, useState } from 'react';
-import { fetchBookingConfirmation } from '@/services/conversationService';
+import { cancelBooking, fetchBookingConfirmation } from '@/services/conversationService';
 import type { BookingConfirmation } from '@/types/appointment';
 
 function formatDate(iso: string | null): string {
@@ -79,6 +79,8 @@ function ConfirmationContent(): JSX.Element {
   const [booking, setBooking] = useState<BookingConfirmation | null>(null);
   const [loading, setLoading] = useState<boolean>(Boolean(sessionId));
   const [error, setError] = useState<string | null>(null);
+  const [confirmingCancel, setConfirmingCancel] = useState(false);
+  const [cancelling, setCancelling] = useState(false);
 
   useEffect(() => {
     if (!sessionId) {
@@ -107,6 +109,20 @@ function ConfirmationContent(): JSX.Element {
       cancelled = true;
     };
   }, [sessionId]);
+
+  const handleCancelBooking = async (): Promise<void> => {
+    if (!booking) return;
+    setCancelling(true);
+    try {
+      const updated = await cancelBooking(booking.sessionId);
+      setBooking(updated);
+      setConfirmingCancel(false);
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : 'Unable to cancel appointment');
+    } finally {
+      setCancelling(false);
+    }
+  };
 
   const handleDownloadReceipt = (): void => {
     if (!booking) return;
@@ -214,29 +230,44 @@ function ConfirmationContent(): JSX.Element {
   }
 
   const badge = insuranceBadge(booking);
+  const isCancelled = booking.status === 'cancelled';
 
   return (
     <div className="glass-card rounded-xl p-md md:p-lg flex flex-col items-center text-center">
-      {/* Success icon */}
-      <div className="w-20 h-20 md:w-24 md:h-24 bg-secondary-container rounded-full flex items-center justify-center mb-md success-glow">
+      {/* Status icon */}
+      <div
+        className={`w-20 h-20 md:w-24 md:h-24 rounded-full flex items-center justify-center mb-md ${
+          isCancelled ? 'bg-error-container' : 'bg-secondary-container success-glow'
+        }`}
+      >
         <span
-          className="material-symbols-outlined text-on-secondary-container text-5xl md:text-6xl font-bold"
+          className={`material-symbols-outlined text-5xl md:text-6xl font-bold ${
+            isCancelled ? 'text-on-error-container' : 'text-on-secondary-container'
+          }`}
           style={{ fontVariationSettings: "'wght' 700" }}
         >
-          check
+          {isCancelled ? 'event_busy' : 'check'}
         </span>
       </div>
 
       <h1 className="font-headline-lg-mobile md:font-headline-lg text-headline-lg-mobile md:text-headline-lg text-on-surface mb-xs">
-        Appointment Confirmed
+        {isCancelled ? 'Appointment Cancelled' : 'Appointment Confirmed'}
       </h1>
       {booking.confirmationCode !== null && (
-        <span className="mb-sm rounded-full bg-primary-fixed px-md py-xs font-label-caps text-label-caps text-on-primary-fixed-variant">
-          CONFIRMATION CODE: {booking.confirmationCode}
+        <span
+          className={`mb-sm rounded-full px-md py-xs font-label-caps text-label-caps ${
+            isCancelled
+              ? 'bg-error-container text-on-error-container'
+              : 'bg-primary-fixed text-on-primary-fixed-variant'
+          }`}
+        >
+          {isCancelled ? 'CANCELLED' : 'CONFIRMATION CODE'}: {booking.confirmationCode}
         </span>
       )}
       <p className="font-body-md text-body-md text-on-surface-variant mb-lg">
-        Your appointment has been booked and recorded in our audited scheduling system.
+        {isCancelled
+          ? 'This appointment has been cancelled and the slot has been released.'
+          : 'Your appointment has been booked and recorded in our audited scheduling system.'}
       </p>
 
       {/* Details card */}
@@ -329,26 +360,64 @@ function ConfirmationContent(): JSX.Element {
       </div>
 
       {/* Action buttons */}
-      <div className="flex flex-col md:flex-row gap-md w-full">
-        <button
-          type="button"
-          onClick={handleDownloadReceipt}
-          className="flex-1 border-2 border-outline hover:bg-surface-variant transition-all duration-300 py-md rounded-lg font-body-md font-bold text-on-surface flex items-center justify-center gap-sm active:scale-95"
+      {!isCancelled ? (
+        <div className="flex flex-col md:flex-row gap-md w-full">
+          <button
+            type="button"
+            onClick={handleDownloadReceipt}
+            className="flex-1 border-2 border-outline hover:bg-surface-variant transition-all duration-300 py-md rounded-lg font-body-md font-bold text-on-surface flex items-center justify-center gap-sm active:scale-95"
+          >
+            <span className="material-symbols-outlined">download</span>
+            Download Receipt
+          </button>
+          <button
+            type="button"
+            onClick={handleAddToCalendar}
+            className="flex-1 bg-primary text-on-primary hover:bg-primary/90 transition-all duration-300 py-md rounded-lg font-body-md font-bold flex items-center justify-center gap-sm active:scale-95 shadow-lg shadow-primary/20"
+          >
+            <span className="material-symbols-outlined">calendar_add_on</span>
+            Add to Calendar
+          </button>
+        </div>
+      ) : (
+        <Link
+          href="/call"
+          className="w-full bg-primary text-on-primary hover:bg-primary/90 transition-all duration-300 py-md rounded-lg font-body-md font-bold flex items-center justify-center gap-sm"
         >
-          <span className="material-symbols-outlined">download</span>
-          Download Receipt
-        </button>
-        <button
-          type="button"
-          onClick={handleAddToCalendar}
-          className="flex-1 bg-primary text-on-primary hover:bg-primary/90 transition-all duration-300 py-md rounded-lg font-body-md font-bold flex items-center justify-center gap-sm active:scale-95 shadow-lg shadow-primary/20"
-        >
-          <span className="material-symbols-outlined">calendar_add_on</span>
-          Add to Calendar
-        </button>
-      </div>
+          <span className="material-symbols-outlined">mic</span>
+          Book a New Appointment
+        </Link>
+      )}
 
-      <div className="mt-lg flex items-center gap-md">
+      {/* Inline cancel confirmation */}
+      {!isCancelled && confirmingCancel && (
+        <div className="mt-md w-full rounded-lg border border-error/30 bg-error-container/40 p-sm flex flex-wrap items-center justify-between gap-sm">
+          <p className="font-caption text-caption text-on-error-container">
+            Cancel this appointment and release the time slot?
+          </p>
+          <div className="flex gap-xs">
+            <button
+              type="button"
+              disabled={cancelling}
+              onClick={() => {
+                void handleCancelBooking();
+              }}
+              className="rounded-lg bg-error px-sm py-xs font-label-caps text-label-caps text-on-error disabled:opacity-50"
+            >
+              {cancelling ? 'Cancelling…' : 'Confirm Cancel'}
+            </button>
+            <button
+              type="button"
+              onClick={() => setConfirmingCancel(false)}
+              className="rounded-lg border border-outline-variant px-sm py-xs font-label-caps text-label-caps text-on-surface-variant"
+            >
+              Keep
+            </button>
+          </div>
+        </div>
+      )}
+
+      <div className="mt-lg flex flex-wrap items-center justify-center gap-md">
         <Link
           href={`/sessions/${booking.sessionId}`}
           className="font-caption text-caption text-primary hover:underline"
@@ -357,11 +426,23 @@ function ConfirmationContent(): JSX.Element {
         </Link>
         <span className="text-outline">•</span>
         <Link
-          href="/call"
+          href="/appointments"
           className="font-caption text-caption text-on-surface-variant hover:text-primary transition-colors underline decoration-dotted"
         >
-          Book another appointment
+          All Appointments
         </Link>
+        {!isCancelled && !confirmingCancel && (
+          <>
+            <span className="text-outline">•</span>
+            <button
+              type="button"
+              onClick={() => setConfirmingCancel(true)}
+              className="font-caption text-caption text-error hover:underline"
+            >
+              Cancel Appointment
+            </button>
+          </>
+        )}
       </div>
     </div>
   );

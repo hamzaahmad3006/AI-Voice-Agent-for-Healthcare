@@ -5,10 +5,12 @@ import uuid
 
 from pydantic import BaseModel, ConfigDict
 
+from config import settings
 from db.audit_store import AuditStore, audit_store
 from models.fsm_state import ConversationSession, FSMState, SessionSlots
 from models.session_log import SessionOutcome, TurnLog
-from orchestrator.fsm import FSM
+from orchestrator.demo_llm import DemoLLMClient
+from orchestrator.fsm import FSM, LLMClientProtocol
 from orchestrator.llm_client import GroqLLMClient
 from orchestrator.session_memory import SessionMemory
 from orchestrator.tool_dispatcher import DomainToolDispatcher
@@ -26,12 +28,19 @@ _GREETING = (
 _audit: AuditStore = audit_store
 
 
+def _build_llm_client() -> LLMClientProtocol:
+    if settings.use_demo_llm:
+        return DemoLLMClient()
+    return GroqLLMClient()
+
+
 class SessionStartResponse(BaseModel):
     model_config = ConfigDict(strict=True)
 
     session_id: str
     greeting: str
     state: str = str(FSMState.CONSENT_DATA)
+    demo_mode: bool = False
 
 
 class TurnRequest(BaseModel):
@@ -90,6 +99,7 @@ async def start_session() -> SessionStartResponse:
         session_id=session.session_id,
         greeting=_GREETING,
         state=str(session.current_state),
+        demo_mode=settings.use_demo_llm,
     )
 
 
@@ -108,7 +118,7 @@ async def process_conversation_turn(session_id: str, text: str) -> TurnResponse:
 
         fsm = FSM(
             session=session,
-            llm=GroqLLMClient(),
+            llm=_build_llm_client(),
             tools=DomainToolDispatcher(),
         )
         try:

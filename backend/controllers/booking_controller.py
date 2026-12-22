@@ -74,3 +74,34 @@ async def get_booking_confirmation(session_id: str) -> BookingConfirmation | Non
     except Exception as exc:
         logger.warning("Audit DB lookup failed for booking %s: %s", session_id, exc)
         return None
+
+
+async def cancel_session_booking(session_id: str) -> BookingConfirmation | None:
+    """Cancel a confirmed appointment in Talkehr and mark it cancelled in the audit store."""
+    from helpers import talkehr_helper
+
+    booking = await get_booking_confirmation(session_id)
+    if booking is None:
+        return None
+
+    await talkehr_helper.cancel_appointment(booking.appointment_id)
+
+    try:
+        session = await _memory.load(session_id)
+        if session is not None:
+            session.slots = session.slots.model_copy(
+                update={"appointment_id": None, "confirmation_code": None}
+            )
+            await _memory.save(session)
+    except Exception as exc:
+        logger.warning("Failed to update live session during cancel %s: %s", session_id, exc)
+
+    cancelled = await _audit.cancel_booking(session_id)
+    if cancelled is not None:
+        return cancelled
+    return booking.model_copy(update={"status": AppointmentStatus.CANCELLED})
+
+
+async def list_all_appointments() -> list[BookingConfirmation]:
+    """Return all persisted booked and cancelled appointments."""
+    return await _audit.list_appointments()

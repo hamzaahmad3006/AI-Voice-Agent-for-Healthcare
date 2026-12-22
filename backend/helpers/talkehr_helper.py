@@ -83,3 +83,23 @@ async def book_appointment(request: BookingRequest) -> AppointmentResponse:
         resp.raise_for_status()
 
     return AppointmentResponse.model_validate_json(resp.text)
+
+
+async def cancel_appointment(appointment_id: str) -> bool:
+    """Cancel an appointment via mock or real Talkehr scheduling API."""
+    if settings.use_mock_talkehr:
+        from mocks import talkehr_mock
+
+        await talkehr_mock.cancel(appointment_id)
+        return True
+
+    base = _require_talkehr_url()
+    async with httpx.AsyncClient(timeout=_HTTP_TIMEOUT) as client:
+        resp = await client.post(
+            f"{base}/appointments/{appointment_id}/cancel",
+            headers=_talkehr_headers(),
+        )
+        if resp.status_code == 404:
+            return False
+        resp.raise_for_status()
+    return True

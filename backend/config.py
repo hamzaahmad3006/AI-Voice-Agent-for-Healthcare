@@ -52,6 +52,7 @@ class Settings(BaseSettings):
     environment: str = "development"
     log_level: str = "INFO"
     cors_origins: str = "http://localhost:3000"
+    demo_mode: bool = False
 
     # Human fallback
     human_fallback_number: str = ""
@@ -60,6 +61,12 @@ class Settings(BaseSettings):
     def cors_origin_list(self) -> list[str]:
         origins = [o.strip() for o in self.cors_origins.split(",") if o.strip()]
         return origins or ["http://localhost:3000"]
+
+    @property
+    def use_demo_llm(self) -> bool:
+        return self.demo_mode or (
+            self.environment == "development" and not self.groq_api_key.strip()
+        )
 
 
 settings = Settings()

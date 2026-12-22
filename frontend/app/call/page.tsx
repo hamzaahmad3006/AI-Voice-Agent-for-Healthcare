@@ -81,10 +81,37 @@ const STATUS_LABEL: Record<CallStatus, string> = {
   ended: 'Call Ended',
 };
 
+const CALL_STEPS: Array<{ key: string; label: string; states: FSMState[] }> = [
+  { key: 'consent',   label: 'Consent',   states: ['GREETING', 'CONSENT_DATA'] },
+  { key: 'identify',  label: 'Identify',  states: ['IDENTIFY', 'RETRIEVE_OR_CREATE'] },
+  { key: 'visit',     label: 'Visit',     states: ['VISIT_INTAKE'] },
+  { key: 'slots',     label: 'Slots',     states: ['SLOT_SEARCH'] },
+  { key: 'insurance', label: 'Insurance', states: ['INSURANCE_CHECK'] },
+  { key: 'confirm',   label: 'Confirm',   states: ['CONFIRM', 'BOOK'] },
+  { key: 'done',      label: 'Booked',    states: ['CLOSING'] },
+];
+
+const QUICK_REPLIES: Partial<Record<FSMState, string[]>> = {
+  CONSENT_DATA: ['Yes, I consent', 'Talk to a person'],
+  IDENTIFY: ['Sarah Johnson 1985-04-12 5550001001', 'Talk to a person'],
+  RETRIEVE_OR_CREATE: ['Continue'],
+  VISIT_INTAKE: ['Annual checkup at Downtown', 'Follow-up at Northside'],
+  SLOT_SEARCH: ['Search slots', 'Option 1', 'Option 2'],
+  INSURANCE_CHECK: ['BlueCross MBR12345', 'Self-pay'],
+  CONFIRM: ['Yes, confirm booking', 'Change time'],
+  BOOK: ['Confirm booking'],
+};
+
+function stepIndexForState(state: FSMState): number {
+  const idx = CALL_STEPS.findIndex((step) => step.states.includes(state));
+  return idx === -1 ? -1 : idx;
+}
+
 export default function CallPage(): JSX.Element {
   const router = useRouter();
   const [status, setStatus] = useState<CallStatus>('connecting');
   const [fsmState, setFsmState] = useState<FSMState>('CONSENT_DATA');
+  const [demoMode, setDemoMode] = useState(false);
   const [sessionId, setSessionId] = useState<string | null>(null);
   const [confirmationCode, setConfirmationCode] = useState<string | null>(null);
   const [messages, setMessages] = useState<ChatMessage[]>([]);
@@ -303,10 +330,11 @@ export default function CallPage(): JSX.Element {
     if (!getSpeechRecognitionCtor()) setSpeechSupported(false);
 
     startSession()
-      .then(({ session_id, greeting, state }) => {
+      .then(({ session_id, greeting, state, demo_mode }) => {
         sessionIdRef.current = session_id;
         setSessionId(session_id);
         setFsmState(asFsmState(state));
+        setDemoMode(Boolean(demo_mode));
         addMessageRef.current('ai', greeting);
         speakRef.current(greeting);
       })
@@ -368,6 +396,11 @@ export default function CallPage(): JSX.Element {
   const confirmationHref = sessionId
     ? `/confirmation?session_id=${encodeURIComponent(sessionId)}`
     : '/confirmation';
+  const currentStepIdx = stepIndexForState(fsmState);
+  const quickReplies =
+    status === 'ended' || status === 'connecting' || status === 'processing'
+      ? []
+      : (QUICK_REPLIES[fsmState] ?? []);
 
   return (
     <>
@@ -382,6 +415,11 @@ export default function CallPage(): JSX.Element {
           </span>
         </Link>
         <div className="flex items-center gap-md">
+          {demoMode && (
+            <span className="hidden sm:inline-flex items-center rounded-full bg-tertiary-fixed px-sm py-xs font-label-caps text-label-caps text-on-tertiary-fixed-variant">
+              DEMO MODE
+            </span>
+          )}
           <StateBadge state={fsmState} />
           <Link
             href="/dashboard"
@@ -411,6 +449,31 @@ export default function CallPage(): JSX.Element {
               style={{ animationDelay: '1s' }}
             />
           </div>
+
+          {/* Live 7-stage FSM progress stepper */}
+          <ol className="z-10 mb-lg flex flex-wrap items-center justify-center gap-xs w-full max-w-xl">
+            {CALL_STEPS.map((step, index) => {
+              const completed =
+                currentStepIdx > index ||
+                (confirmationCode !== null && index === CALL_STEPS.length - 1);
+              const active = currentStepIdx === index && !completed;
+              return (
+                <li
+                  key={step.key}
+                  className={`flex items-center gap-xs rounded-full px-sm py-xs font-caption text-caption border transition-colors ${
+                    completed
+                      ? 'bg-secondary-container text-on-secondary-container border-secondary/30'
+                      : active
+                      ? 'bg-primary text-on-primary border-primary'
+                      : 'bg-surface-container-low text-outline border-outline-variant'
+                  }`}
+                >
+                  <span className="font-bold">{completed ? '✓' : index + 1}</span>
+                  <span>{step.label}</span>
+                </li>
+              );
+            })}
+          </ol>
 
           {/* AI Avatar */}
           <div className="flex flex-col items-center gap-sm mb-lg z-10">
@@ -448,7 +511,7 @@ export default function CallPage(): JSX.Element {
           {/* Waveform */}
           <div
             ref={waveformRef}
-            className="flex items-center justify-center gap-1 h-28 mb-lg z-10 w-full max-w-lg"
+            className="flex items-center justify-center gap-1 h-24 mb-lg z-10 w-full max-w-lg"
           />
 
           {confirmationCode !== null && (
@@ -468,7 +531,7 @@ export default function CallPage(): JSX.Element {
 
           {!speechSupported && (
             <div className="mb-lg z-10 px-md py-sm bg-surface-container-high text-on-surface-variant rounded-lg font-body-md text-center max-w-sm border border-outline-variant">
-              Browser voice input is unavailable here — use the text input in the transcription panel to converse with Aura AI.
+              Browser voice input is unavailable here — use the text input or quick replies in the transcription panel.
             </div>
           )}
 
@@ -579,8 +642,22 @@ export default function CallPage(): JSX.Element {
             )}
           </div>
 
-          {/* Text fallback input + HIPAA notice */}
+          {/* Quick reply chips + text fallback input + HIPAA notice */}
           <div className="p-md bg-surface-container-high border-t border-outline-variant rounded-b-xl space-y-sm">
+            {quickReplies.length > 0 && (
+              <div className="flex flex-wrap gap-xs">
+                {quickReplies.map((reply) => (
+                  <button
+                    key={reply}
+                    type="button"
+                    onClick={() => submitTurnRef.current(reply)}
+                    className="rounded-full border border-outline-variant bg-surface-container-lowest px-sm py-xs font-caption text-caption text-primary hover:bg-primary hover:text-on-primary transition-colors"
+                  >
+                    {reply}
+                  </button>
+                ))}
+              </div>
+            )}
             <form onSubmit={handleTextSubmit} className="flex items-center gap-xs">
               <input
                 type="text"
