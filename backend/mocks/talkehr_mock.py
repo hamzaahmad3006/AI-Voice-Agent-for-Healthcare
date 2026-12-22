@@ -150,6 +150,17 @@ async def book(request: BookingRequest) -> AppointmentResponse:
     return appt
 
 
+async def cancel(appointment_id: str) -> AppointmentResponse | None:
+    """Cancel an appointment and release its slot for future bookings."""
+    appt = _appointments.get(appointment_id)
+    if appt is None:
+        return None
+    _booked_slots.discard(appt.slot_id)
+    cancelled = appt.model_copy(update={"status": AppointmentStatus.CANCELLED})
+    _appointments[appointment_id] = cancelled
+    return cancelled
+
+
 def reset() -> None:
     """Reset all state — tests only."""
     _booked_slots.clear()

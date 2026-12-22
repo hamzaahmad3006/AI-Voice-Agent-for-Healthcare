@@ -14,6 +14,7 @@ from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
 from config import settings
 from db.catalog import resolve_location, resolve_provider
+from models.analytics import AnalyticsSummary, ToolMetric
 from models.appointment import AppointmentStatus, BookingConfirmation
 from models.fsm_state import ConversationSession, FSMState
 from models.session_log import (
@@ -47,6 +48,7 @@ class SessionRecordORM(Base):
     outcome: Mapped[str | None] = mapped_column(String(32), nullable=True)
     final_state: Mapped[str] = mapped_column(String(32))
     appointment_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    booking_status: Mapped[str | None] = mapped_column(String(32), nullable=True)
     confirmation_code: Mapped[str | None] = mapped_column(String(64), nullable=True)
     selected_slot_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
     provider_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
@@ -115,6 +117,39 @@ def derive_session_outcome(session: ConversationSession) -> SessionOutcome | Non
     if session.current_state == FSMState.ERROR_FALLBACK:
         return SessionOutcome.ERROR
     return None
+
+
+def _percentile(sorted_vals: list[int], pct: float) -> int:
+    if not sorted_vals:
+        return 0
+    idx = min(len(sorted_vals) - 1, max(0, int(round((len(sorted_vals) - 1) * pct))))
+    return sorted_vals[idx]
+
+
+def _row_to_booking_confirmation(row: SessionRecordORM) -> BookingConfirmation:
+    assert row.appointment_id is not None
+    provider = resolve_provider(row.provider_id)
+    location = resolve_location(row.location_id)
+    status_val = row.booking_status or str(AppointmentStatus.BOOKED)
+    return BookingConfirmation(
+        session_id=row.session_id,
+        appointment_id=row.appointment_id,
+        confirmation_code=row.confirmation_code,
+        slot_id=row.selected_slot_id,
+        status=AppointmentStatus(status_val),
+        provider_id=row.provider_id,
+        provider_name=provider.name if provider else None,
+        provider_specialty=provider.specialty if provider else None,
+        location_id=row.location_id,
+        location_name=location.name if location else None,
+        location_address=location.address if location else None,
+        start=row.slot_start,
+        end=row.slot_end,
+        visit_type=row.visit_type,
+        reason=row.reason_for_visit,
+        insurer_name=row.insurer_name,
+        insurance_status=row.insurance_status,
+    )
 
 
 class AuditStore:
@@ -186,6 +221,11 @@ class AuditStore:
                     outcome=str(derived_outcome) if derived_outcome is not None else None,
                     final_state=str(session.current_state),
                     appointment_id=slots.appointment_id,
+                    booking_status=(
+                        str(AppointmentStatus.BOOKED)
+                        if slots.appointment_id is not None
+                        else None
+                    ),
                     confirmation_code=slots.confirmation_code,
                     selected_slot_id=slots.selected_slot_id,
                     provider_id=provider_id,
@@ -207,7 +247,10 @@ class AuditStore:
                     existing.ended_at = ended_at
                 elif derived_outcome is not None and existing.ended_at is None:
                     existing.ended_at = utc_now_iso()
-                existing.appointment_id = slots.appointment_id or existing.appointment_id
+                if slots.appointment_id is not None:
+                    existing.appointment_id = slots.appointment_id
+                    if existing.booking_status is None:
+                        existing.booking_status = str(AppointmentStatus.BOOKED)
                 existing.confirmation_code = (
                     slots.confirmation_code or existing.confirmation_code
                 )
@@ -240,6 +283,20 @@ class AuditStore:
                 existing.outcome = str(outcome)
             await db.commit()
             return True
+
+    async def cancel_booking(self, session_id: str) -> BookingConfirmation | None:
+        """Mark a session's appointment as cancelled and return updated confirmation."""
+        factory = await self._ensure_initialized()
+        async with factory() as db:
+            row = await db.get(SessionRecordORM, session_id)
+            if row is None or row.appointment_id is None:
+                return None
+            row.booking_status = str(AppointmentStatus.CANCELLED)
+            row.outcome = str(SessionOutcome.NO_BOOKING)
+            if row.ended_at is None:
+                row.ended_at = utc_now_iso()
+            await db.commit()
+            return _row_to_booking_confirmation(row)
 
     async def append_turn(self, session_id: str, turn: TurnLog) -> None:
         """Append one conversation turn to the immutable turn log."""
@@ -310,6 +367,19 @@ class AuditStore:
                 )
                 for row in rows
             ]
+
+    async def list_appointments(self, limit: int = 100) -> list[BookingConfirmation]:
+        """Return all booked and cancelled appointments ordered newest-first."""
+        factory = await self._ensure_initialized()
+        async with factory() as db:
+            stmt = (
+                select(SessionRecordORM)
+                .where(SessionRecordORM.appointment_id.is_not(None))
+                .order_by(SessionRecordORM.started_at.desc())
+                .limit(limit)
+            )
+            rows = (await db.execute(stmt)).scalars().all()
+            return [_row_to_booking_confirmation(row) for row in rows]
 
     async def get_session_log(self, session_id: str) -> SessionLog | None:
         """Load the full persisted audit log for a single session."""
@@ -402,34 +472,100 @@ class AuditStore:
             )
 
     async def get_booking_confirmation(self, session_id: str) -> BookingConfirmation | None:
-        """Return rich booking details for a confirmed session, if present."""
+        """Return rich booking details for a confirmed/cancelled session, if present."""
         factory = await self._ensure_initialized()
         async with factory() as db:
             row = await db.get(SessionRecordORM, session_id)
             if row is None or row.appointment_id is None:
                 return None
+            return _row_to_booking_confirmation(row)
 
-            provider = resolve_provider(row.provider_id)
-            location = resolve_location(row.location_id)
-            return BookingConfirmation(
-                session_id=row.session_id,
-                appointment_id=row.appointment_id,
-                confirmation_code=row.confirmation_code,
-                slot_id=row.selected_slot_id,
-                status=AppointmentStatus.BOOKED,
-                provider_id=row.provider_id,
-                provider_name=provider.name if provider else None,
-                provider_specialty=provider.specialty if provider else None,
-                location_id=row.location_id,
-                location_name=location.name if location else None,
-                location_address=location.address if location else None,
-                start=row.slot_start,
-                end=row.slot_end,
-                visit_type=row.visit_type,
-                reason=row.reason_for_visit,
-                insurer_name=row.insurer_name,
-                insurance_status=row.insurance_status,
+    async def get_analytics_summary(self) -> AnalyticsSummary:
+        """Compute booking funnel, latency percentiles, consent rate, and tool metrics."""
+        factory = await self._ensure_initialized()
+        async with factory() as db:
+            sessions = (await db.execute(select(SessionRecordORM))).scalars().all()
+            turns = (await db.execute(select(TurnLogORM))).scalars().all()
+            tools = (await db.execute(select(ToolCallLogORM))).scalars().all()
+            consents = (await db.execute(select(ConsentEventORM))).scalars().all()
+
+        total = len(sessions)
+        booked = sum(
+            1
+            for s in sessions
+            if s.outcome == str(SessionOutcome.BOOKED)
+            and s.booking_status != str(AppointmentStatus.CANCELLED)
+        )
+        handoffs = sum(
+            1
+            for s in sessions
+            if s.outcome == str(SessionOutcome.TRANSFERRED)
+            or s.final_state == str(FSMState.HUMAN_HANDOFF)
+        )
+        errors = sum(
+            1
+            for s in sessions
+            if s.outcome == str(SessionOutcome.ERROR)
+            or s.final_state == str(FSMState.ERROR_FALLBACK)
+        )
+        no_booking = sum(1 for s in sessions if s.outcome == str(SessionOutcome.NO_BOOKING))
+        terminal = {
+            str(FSMState.CLOSING),
+            str(FSMState.HUMAN_HANDOFF),
+            str(FSMState.ERROR_FALLBACK),
+        }
+        active = sum(1 for s in sessions if s.ended_at is None and s.final_state not in terminal)
+
+        state_distribution: dict[str, int] = {}
+        for s in sessions:
+            state_distribution[s.final_state] = state_distribution.get(s.final_state, 0) + 1
+
+        latencies = sorted(
+            t.latency_ms for t in turns if t.latency_ms is not None and t.n > 0
+        )
+        avg_latency = int(round(sum(latencies) / len(latencies))) if latencies else 0
+        p50_latency = _percentile(latencies, 0.50)
+        p95_latency = _percentile(latencies, 0.95)
+
+        consent_yes = sum(1 for c in consents if c.value == str(ConsentValue.YES))
+        consent_rate = round((consent_yes / len(consents)) * 100.0, 1) if consents else 0.0
+        conversion_rate = round((booked / total) * 100.0, 1) if total else 0.0
+
+        tool_buckets: dict[str, list[ToolCallLogORM]] = {}
+        for tc in tools:
+            tool_buckets.setdefault(tc.tool, []).append(tc)
+
+        tool_metrics: list[ToolMetric] = []
+        for name, bucket in sorted(tool_buckets.items()):
+            ok_count = sum(1 for item in bucket if item.status == "ok")
+            err_count = len(bucket) - ok_count
+            avg_ms = int(round(sum(item.latency_ms for item in bucket) / len(bucket)))
+            tool_metrics.append(
+                ToolMetric(
+                    tool=name,
+                    total_calls=len(bucket),
+                    ok_calls=ok_count,
+                    error_calls=err_count,
+                    success_rate=round((ok_count / len(bucket)) * 100.0, 1),
+                    avg_latency_ms=avg_ms,
+                )
             )
+
+        return AnalyticsSummary(
+            total_sessions=total,
+            active_sessions=active,
+            booked_sessions=booked,
+            handoff_sessions=handoffs,
+            no_booking_sessions=no_booking,
+            error_sessions=errors,
+            booking_conversion_rate=conversion_rate,
+            consent_grant_rate=consent_rate,
+            avg_turn_latency_ms=avg_latency,
+            p50_turn_latency_ms=p50_latency,
+            p95_turn_latency_ms=p95_latency,
+            state_distribution=state_distribution,
+            tool_metrics=tool_metrics,
+        )
 
     async def close(self) -> None:
         """Dispose the SQLAlchemy async engine cleanly."""

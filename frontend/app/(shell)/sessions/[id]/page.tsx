@@ -1,6 +1,7 @@
 'use client';
 
 import Link from 'next/link';
+import { useState } from 'react';
 
 import StateBadge from '@/components/StateBadge';
 import TurnLog from '@/components/TurnLog';
@@ -10,9 +11,31 @@ interface Props {
   params: { id: string };
 }
 
+function maskValue(value: string | null): string {
+  if (!value) return '—';
+  if (value.length <= 4) return '••••';
+  return `••••${value.slice(-4)}`;
+}
+
 export default function SessionDetailPage({ params }: Props): JSX.Element {
   const { id } = params;
   const { session, loading, error } = useSessionDetail(id);
+  const [revealPhi, setRevealPhi] = useState(false);
+
+  const handleExportJson = (): void => {
+    if (!session) return;
+    const blob = new Blob([JSON.stringify(session, null, 2)], {
+      type: 'application/json;charset=utf-8',
+    });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `audit-${session.sessionId.slice(0, 8)}.json`;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    URL.revokeObjectURL(url);
+  };
 
   if (loading) {
     return (
@@ -55,15 +78,35 @@ export default function SessionDetailPage({ params }: Props): JSX.Element {
             {session.outcome.toUpperCase()}
           </span>
         )}
-        {session.outcome === 'booked' && (
-          <Link
-            href={`/confirmation?session_id=${encodeURIComponent(session.sessionId)}`}
-            className="ml-auto inline-flex items-center gap-xs rounded-lg bg-primary px-sm py-xs font-label-caps text-label-caps text-on-primary hover:opacity-90 transition-opacity"
+        <div className="ml-auto flex flex-wrap items-center gap-xs">
+          <button
+            type="button"
+            onClick={() => setRevealPhi((prev) => !prev)}
+            className="inline-flex items-center gap-xs rounded-lg border border-outline-variant bg-surface-container-lowest px-sm py-xs font-label-caps text-label-caps text-on-surface-variant hover:bg-surface-container-low transition-colors"
           >
-            <span className="material-symbols-outlined text-[16px]">verified</span>
-            VIEW CONFIRMATION
-          </Link>
-        )}
+            <span className="material-symbols-outlined text-[16px]">
+              {revealPhi ? 'visibility_off' : 'visibility'}
+            </span>
+            {revealPhi ? 'HIDE PHI' : 'REVEAL PHI'}
+          </button>
+          <button
+            type="button"
+            onClick={handleExportJson}
+            className="inline-flex items-center gap-xs rounded-lg border border-outline-variant bg-surface-container-lowest px-sm py-xs font-label-caps text-label-caps text-primary hover:bg-surface-container-low transition-colors"
+          >
+            <span className="material-symbols-outlined text-[16px]">download</span>
+            EXPORT JSON
+          </button>
+          {session.outcome === 'booked' && (
+            <Link
+              href={`/confirmation?session_id=${encodeURIComponent(session.sessionId)}`}
+              className="inline-flex items-center gap-xs rounded-lg bg-primary px-sm py-xs font-label-caps text-label-caps text-on-primary hover:opacity-90 transition-opacity"
+            >
+              <span className="material-symbols-outlined text-[16px]">verified</span>
+              VIEW CONFIRMATION
+            </Link>
+          )}
+        </div>
       </div>
 
       {/* Meta cards */}
@@ -72,7 +115,11 @@ export default function SessionDetailPage({ params }: Props): JSX.Element {
           { icon: 'meeting_room', label: 'ROOM',    value: session.roomName },
           { icon: 'schedule',     label: 'STARTED', value: new Date(session.startedAt).toLocaleString() },
           { icon: 'event',        label: 'ENDED',   value: session.endedAt !== null ? new Date(session.endedAt).toLocaleString() : '—' },
-          { icon: 'person',       label: 'PATIENT', value: session.patientId ?? '—' },
+          {
+            icon: 'person',
+            label: revealPhi ? 'PATIENT (PHI)' : 'PATIENT (MASKED)',
+            value: revealPhi ? (session.patientId ?? '—') : maskValue(session.patientId),
+          },
         ].map(({ icon, label, value }) => (
           <div key={label} className="rounded-xl border border-outline-variant bg-surface-container-lowest p-sm shadow-sm">
             <div className="flex items-center gap-xs mb-xs">

@@ -8,6 +8,7 @@ export interface SessionStartResponse {
   session_id: string;
   greeting: string;
   state?: string;
+  demo_mode?: boolean;
 }
 
 export interface TurnResponse {

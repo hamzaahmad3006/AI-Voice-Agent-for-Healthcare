@@ -27,15 +27,27 @@ export default function ShellLayout({
 
         {/* Nav */}
         <nav className="flex flex-col gap-xs">
-          <NavItem href="/dashboard" icon="dashboard"      label="OVERVIEW"  />
-          <NavItem href="/sessions"  icon="format_list_bulleted" label="SESSIONS"  />
-          <NavItem href="/health"    icon="monitor_heart"  label="HEALTH"    />
+          <NavItem href="/dashboard"    icon="dashboard"           label="OVERVIEW"     />
+          <NavItem href="/appointments" icon="event_available"     label="APPOINTMENTS" />
+          <NavItem href="/sessions"     icon="format_list_bulleted" label="SESSIONS"    />
+          <NavItem href="/health"       icon="monitor_heart"       label="HEALTH"       />
         </nav>
+
+        {/* Quick call CTA */}
+        <div className="mt-lg">
+          <Link
+            href="/call"
+            className="flex items-center justify-center gap-xs rounded-lg bg-primary px-sm py-sm font-label-caps text-label-caps text-on-primary shadow-sm hover:opacity-90 transition-opacity"
+          >
+            <span className="material-symbols-outlined text-[18px]">mic</span>
+            START VOICE CALL
+          </Link>
+        </div>
 
         {/* Footer */}
         <div className="mt-auto pt-lg">
           <div className="rounded-lg bg-surface-container-low px-sm py-xs">
-            <p className="font-label-caps text-label-caps text-on-surface-variant">MVP · localhost:8000</p>
+            <p className="font-label-caps text-label-caps text-on-surface-variant">HIPAA Audited · v1.0</p>
           </div>
         </div>
       </aside>
@@ -48,9 +60,13 @@ export default function ShellLayout({
             <Link href="/" className="font-label-caps text-label-caps text-primary hover:underline">
               ← Back to Home
             </Link>
-            <button className="p-xs text-on-surface-variant hover:text-primary transition-colors">
-              <span className="material-symbols-outlined text-[20px]">account_circle</span>
-            </button>
+            <Link
+              href="/health"
+              aria-label="System Health"
+              className="p-xs text-on-surface-variant hover:text-primary transition-colors"
+            >
+              <span className="material-symbols-outlined text-[20px]">verified_user</span>
+            </Link>
           </div>
         </header>
 

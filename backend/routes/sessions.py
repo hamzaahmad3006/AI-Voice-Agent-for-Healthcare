@@ -2,7 +2,10 @@ from __future__ import annotations
 
 from fastapi import APIRouter, HTTPException
 
-from controllers.booking_controller import get_booking_confirmation
+from controllers.booking_controller import (
+    cancel_session_booking,
+    get_booking_confirmation,
+)
 from controllers.conversation_controller import (
     SessionEndResponse,
     SessionStartResponse,
@@ -61,6 +64,15 @@ async def get_session_booking(session_id: str) -> BookingConfirmation:
     if booking is None:
         raise HTTPException(status_code=404, detail="Booking not found for session")
     return booking
+
+
+@router.post("/{session_id}/booking/cancel", response_model=BookingConfirmation)
+async def cancel_booking(session_id: str) -> BookingConfirmation:
+    """Cancel a confirmed appointment and release its slot."""
+    cancelled = await cancel_session_booking(session_id)
+    if cancelled is None:
+        raise HTTPException(status_code=404, detail="Booking not found for session")
+    return cancelled
 
 
 @router.get("/{session_id}/patient", response_model=PatientRecord)

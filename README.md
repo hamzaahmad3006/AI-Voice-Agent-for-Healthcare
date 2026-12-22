@@ -373,13 +373,17 @@ git push -u origin feat/my-feature
 | Method | Path | Description |
 |---|---|---|
 | `GET` | `/health` | Deep health check (Backend API, Redis, and Audit Database) |
-| `POST` | `/sessions` | Start a new browser voice/chat scheduling session |
+| `GET` | `/analytics/summary` | Booking funnel conversion, turn latency SLA (`p50`/`p95`), consent rate & tool metrics |
+| `GET` | `/appointments` | List all booked and cancelled appointments |
+| `POST` | `/sessions` | Start a new browser voice/chat scheduling session (auto Demo Mode when `GROQ_API_KEY` is unset in dev) |
 | `GET` | `/sessions` | List live Redis sessions merged with persisted audit history |
 | `GET` | `/sessions/{id}` | Full session audit log (turns, tool calls, consent events) |
 | `POST` | `/sessions/{id}/turn` | Process one caller utterance through the deterministic FSM |
 | `POST` | `/sessions/{id}/end` | Gracefully end a session and finalize its audit record |
 | `GET` | `/sessions/{id}/booking` | Rich booking confirmation details (provider, clinic, slot, insurance) |
+| `POST` | `/sessions/{id}/booking/cancel` | Cancel an appointment and release its scheduling slot |
 | `GET` | `/sessions/{id}/patient` | Resolved patient record for the session |
+| `POST` | `/livekit/token` | Mint short-lived HS256 LiveKit WebRTC room join tokens |
 | `POST` | `/webhooks/livekit` | LiveKit room lifecycle webhook (HS256 JWT + SHA-256 body verification) |
 
 ---
